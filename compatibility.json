@@ -95,6 +95,12 @@
       "node": "22",
       "reason": "Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/42619115038",
       "status": "failing"
+    },
+    "2.158.7": {
+      "date": "2026-11-16",
+      "node": "22",
+      "reason": "Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/43867636431",
+      "status": "failing"
     }
   }
 }
