@@ -11,6 +11,7 @@ using the listed Node.js version. Pin to a `✅ validated` version.
 
 | `@salesforce/cli` | Node | `sfdx-git-delta` | Status | Validated on |
 |---|---|---|---|---|
+| `2.159.7` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/45192232915</sub> | 2026-11-23 |
 | `2.158.7` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/43867636431</sub> | 2026-11-16 |
 | `2.157.8` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/42619115038</sub> | 2026-11-09 |
 | `2.156.8` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/41442550586</sub> | 2026-11-02 |
