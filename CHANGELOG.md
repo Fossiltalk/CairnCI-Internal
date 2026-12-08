@@ -5,6 +5,59 @@ All notable changes to CairnCI are documented here. This project adheres to
 workflows by major tag (e.g. `@v1`); see
 [docs/consumer-setup.md](docs/consumer-setup.md).
 
+## [Unreleased]
+
+### Security
+
+- **Quick deploy could deploy files planted by a fork PR.** `sf-deploy.yml`
+  unzipped every `sf-validation-*` artifact in the repository — including ones
+  uploaded by fork PR runs — into the checkout before checking it. Artifacts
+  are now read in a scratch directory (only `validation.json`), and only
+  artifacts from runs of the repository's own branches are considered.
+- **Quick deploy could replay a validation of different content.** Any
+  validation whose PR head was an ancestor of HEAD was reused, so a stale base
+  or another PR's validation could be deployed. `validation.json` (now
+  `version: 2`) records the validated source tree, base tree and mode, and a
+  validation is reused only on an exact match; anything else is a full
+  deploy. Older artifacts are ignored.
+- **OmniStudio extension: the org session token could reach logs.** Browser
+  errors embed the `frontdoor.jsp?sid=` URL; the token is now masked
+  (`::add-mask::`) as soon as it is read and redacted from error details.
+- **Gate bypasses.** `field-governance-gate` and `permset-access-gate` counted
+  XML comments as metadata, and the field gate accepted a lookup-filter or
+  picklist-value `<description>` as the field's own. Both now read only real,
+  top-level elements and decode CDATA/entities. Annotation text from PR XML is
+  escaped, so it can no longer forge annotations or `::stop-commands::`.
+
+### Fixed
+
+- **PR validation diffed against the wrong base** when the base branch had
+  moved (or on a late re-run): the delta now starts at the merge commit's
+  first parent, not `origin/<base>`.
+- **Delete-only changes went green and were never deployed.** Validation and
+  deploy now treat deletions as changes when `allowDestructiveChanges` is on,
+  and the rule/OmniStudio split paths keep their destructive changes.
+- **Rule deployments failed on production orgs**: rule (de)activation no longer
+  forces `--test-level NoTestRun`, which production rejects.
+- **A failed split deploy left the org partly changed without saying so.** The
+  job now lists the rules left inactive and the OmniStudio metadata left live.
+- **The coverage gate failed open**: an unreadable result or a non-integer
+  `minCoverage` passed. Both now fail the gate.
+- **Releases**: `publish-tag.yml` refuses prerelease tags, tags not on `main`
+  and versions older than the newest published release, before pushing
+  anything; `main`, the exact tag and the major alias are pushed atomically.
+- **The SF CLI compatibility table blamed the CLI for a broken org login.** The
+  probe now runs a pinned-CLI control; if that fails, nothing is recorded or
+  published and a tracking issue is opened. Failing scheduled integration runs
+  also open a tracking issue.
+
+### Known limitations
+
+- On **private** repositories quick deploy is still unavailable: the deploy
+  job does not request `actions: read`, which listing artifacts needs, so it
+  always runs a full deploy. Adding it would break callers that set explicit
+  `permissions:`; it will ship with a documented caller change.
+
 ## [v1.3.1] - 2026-12-08
 
 ### Added

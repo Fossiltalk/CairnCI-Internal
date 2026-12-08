@@ -165,17 +165,30 @@ reviewed and pinned (no external action references at run time).
 - **On every PR**: generates a delta of only the changed metadata, runs a
   **check-only** `sf project deploy validate` with `RunLocalTests`, and publishes
   the validation job-id as an artifact.
-- **On merge to a deployable branch**: finds the validation produced for the
-  merged PR and runs a **quick deploy** (no re-running tests). If no matching
-  validation is available (e.g. you squash-merge, or it expired after ~10 days),
-  it automatically falls back to a full deploy.
+- **On merge to a deployable branch**: looks for a validation of **exactly**
+  this change and, if it finds one, runs a **quick deploy** (no re-running
+  tests). A validation qualifies only when it checked the same source tree as
+  the branch's new HEAD, against the same base tree the deploy diffs from, in
+  the same delta/destructive mode, and was produced by a run of this
+  repository itself (never a fork PR). That holds for a merge, squash or rebase
+  of an up-to-date PR. Otherwise — the base moved after validation, several PRs
+  landed in one push, the validation expired (~10 days), or the repo is private
+  without `actions: read` (see the known limitation in the changelog) — it falls
+  back to a full deploy. It never deploys a validation of different content.
 
 ### 5a. Roll back the merge if a deploy fails (optional)
 
 Validation can pass yet the real deploy still fail (timeouts, org-state drift,
-row-lock errors, etc.). Salesforce auto-rolls-back the **org** on a failed
-deploy, but your **git branch** still contains the merged change that never
-landed. Set `rollback-strategy` (input or config) to re-align git with the org:
+row-lock errors, etc.). Salesforce rolls back the **org** for the deploy that
+failed, but your **git branch** still contains the merged change that never
+landed.
+
+> **Split deploys are not atomic.** With `ruleDeploy` (rule deactivate → deploy
+> → activate) or OmniStudio-first, the earlier steps are separate deploys that
+> have already committed when a later one fails: rules can be left
+> **inactive**, and OmniStudio metadata stays **live**. The job then fails with
+> an error and lists exactly what was left changed in the job summary; a git
+> rollback does not undo those org changes. Set `rollback-strategy` (input or config) to re-align git with the org:
 
 - `none` (default) — do nothing.
 - `revert-pr` — open a PR that reverts the merged change(s). **Recommended for
