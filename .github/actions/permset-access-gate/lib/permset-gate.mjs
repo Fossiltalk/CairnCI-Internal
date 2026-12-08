@@ -205,9 +205,29 @@ export function classifyPath(relPath, sourceDir) {
  * content for elements; decodeXmlText turns both back into plain text.
  */
 function normalizeXml(xml) {
-  return String(xml ?? "")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+  // One left-to-right scan, so text inside a comment or CDATA is never
+  // re-interpreted (a regex-replace chain can be fooled by nested openers).
+  const src = String(xml ?? "");
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const c = src.indexOf("<!--", i);
+    const d = src.indexOf("<![CDATA[", i);
+    const next = c === -1 ? d : d === -1 ? c : Math.min(c, d);
+    if (next === -1) { out += src.slice(i); break; }
+    out += src.slice(i, next);
+    if (next === c) {
+      const end = src.indexOf("-->", c + 4);
+      if (end === -1) break; // unterminated comment: drop the rest
+      i = end + 3;
+    } else {
+      const end = src.indexOf("]]>", d + 9);
+      const text = src.slice(d + 9, end === -1 ? src.length : end);
+      out += text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      i = end === -1 ? src.length : end + 3;
+    }
+  }
+  return out;
 }
 /** Decode the predefined and numeric XML entities in element text. */
 function decodeXmlText(s) {

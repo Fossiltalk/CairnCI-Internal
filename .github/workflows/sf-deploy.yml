@@ -707,6 +707,8 @@ jobs:
           OMNI_DEPLOYED: ${{ steps.omnistudio-first.outcome == 'success' }}
         run: |
           set -euo pipefail
+          # The ${...} below is a JS template literal, not a shell expansion.
+          # shellcheck disable=SC2016
           list() { node -e 'const x=require("fs").readFileSync(process.argv[1],"utf8");const out=[];for(const t of x.matchAll(/<types>([\s\S]*?)<\/types>/g)){const n=(t[1].match(/<name>([^<]*)<\/name>/)||[])[1];for(const m of t[1].matchAll(/<members>([^<]*)<\/members>/g))out.push(`${n}: ${m[1]}`);}console.log(out.map(l=>"- "+l).join("\n")||"- (could not list)")' "$1" 2>/dev/null || echo "- (could not list $1)"; }
           {
             echo "## ⚠️ Deploy failed after earlier steps already changed the org"
