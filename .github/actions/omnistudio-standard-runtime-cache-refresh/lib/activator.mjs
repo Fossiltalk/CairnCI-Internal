@@ -15,7 +15,7 @@
 
 import fs from "node:fs";
 
-import { compileUrlFor, frontdoorUrl } from "./cache-refresh.mjs";
+import { compileUrlFor, frontdoorUrl, redactSecrets } from "./cache-refresh.mjs";
 
 const CHROME_CANDIDATES = [
   "/usr/bin/google-chrome",
@@ -99,7 +99,7 @@ async function driveOne(page, entry, settings, session, logger) {
       // error detail the Setup UI hides, and the whole point of the browser.
       lastDetail = `activation page reported an error: ${(await pageText(page)).slice(0, 2000)}`;
     } catch (e) {
-      lastDetail = `activation attempt timed out or crashed after ${settings.activationTimeoutSeconds}s: ${e.message}. Page text: ${(await pageText(page)).slice(0, 2000)}`;
+      lastDetail = redactSecrets(`activation attempt timed out or crashed after ${settings.activationTimeoutSeconds}s: ${e.message}. Page text: ${(await pageText(page)).slice(0, 2000)}`, session.accessToken);
     }
     logger.log(`${entry.uniqueName}: attempt ${attempt}/${attempts} failed — ${lastDetail.slice(0, 300)}`);
   }
@@ -188,7 +188,7 @@ export async function activateAll({
           uniqueName: entry.uniqueName,
           family: entry.family,
           ok: false,
-          detail: `headless browser failed before this component could be activated: ${e.message}`,
+          detail: redactSecrets(`headless browser failed before this component could be activated: ${e.message}`, session.accessToken),
         });
       }
     }

@@ -36,6 +36,9 @@ export function orgSession(targetOrg, env = process.env) {
   if (!r?.instanceUrl || !r?.accessToken) {
     throw new OrgError("sf org display returned no instanceUrl/accessToken — is the deploy job's org session available?");
   }
+  // Register the token with the runner's log masking before anything can print
+  // it: GitHub only masks registered secrets, not values derived at runtime.
+  if (env.GITHUB_ACTIONS === "true") process.stdout.write(`::add-mask::${r.accessToken}\n`);
   return { instanceUrl: r.instanceUrl, accessToken: r.accessToken };
 }
 

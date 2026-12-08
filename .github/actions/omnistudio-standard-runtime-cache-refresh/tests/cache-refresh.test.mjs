@@ -383,3 +383,17 @@ describe("run() with stubbed org and browser", () => {
     assert.equal(seenSettings.activationTimeoutSeconds, 33, "explicit input wins over the policy-file value");
   });
 });
+
+test("redactSecrets strips the session token from browser error text", async () => {
+  const { redactSecrets, frontdoorUrl } = await import("../lib/cache-refresh.mjs");
+  const token = "00Dxx0000001gPL!AQ4AQ.abc/def+ghi=";
+  const url = frontdoorUrl("https://acme.my.salesforce.com", token, "/lightning");
+  const err = `net::ERR_NAME_NOT_RESOLVED at ${url}`;
+  const out = redactSecrets(err, token);
+  assert.ok(!out.includes(token), "raw token leaked");
+  assert.ok(!out.includes(encodeURIComponent(token)), "encoded token leaked");
+  assert.match(out, /sid=\*\*\*/);
+  // A sid= with no known token (e.g. a redirect) is still scrubbed.
+  assert.equal(redactSecrets("go to /secur/frontdoor.jsp?sid=SECRET&retURL=x"), "go to /secur/frontdoor.jsp?sid=***&retURL=x");
+  assert.equal(redactSecrets("nothing secret here", token), "nothing secret here");
+});
