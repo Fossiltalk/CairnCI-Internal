@@ -635,3 +635,23 @@ describe("reporting", () => {
     assert.match(md, /3 satisfied/);
   });
 });
+
+// --- bypass regressions (2026-12-08 review) ---------------------------------
+describe("commented-out metadata grants nothing", () => {
+  test("a commented-out <fieldPermissions> block is not a grant", () => {
+    const ps = parsePermissionSet(
+      "<PermissionSet><!-- <fieldPermissions><editable>true</editable><field>Account.X__c</field><readable>true</readable></fieldPermissions> --></PermissionSet>",
+    );
+    assert.equal(ps.fieldPermissions.has("account.x__c"), false);
+  });
+
+  test("a commented-out <required> does not exempt the field", () => {
+    const f = parseFieldXml("<CustomField><type>Text</type><!-- <required>true</required> --></CustomField>", "X__c");
+    assert.equal(f.isRequired, false);
+  });
+
+  test("a <required> nested in another element is not the field's", () => {
+    const f = parseFieldXml("<CustomField><type>Lookup</type><lookupFilter><required>true</required></lookupFilter></CustomField>", "X__c");
+    assert.equal(f.isRequired, false);
+  });
+});

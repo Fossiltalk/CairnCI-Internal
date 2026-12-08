@@ -22,6 +22,12 @@ import {
   upsertStickyComment,
 } from "./lib/field-governance-gate.mjs";
 
+// GitHub workflow-command escaping. Values come from the PR's own XML, so a
+// newline or "::" in them must not be able to start a new command (forged
+// annotations, ::stop-commands::), and "," / ":" must not break file=.
+const escapeData = (s) => String(s ?? "").replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+const escapeProperty = (s) => escapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
@@ -62,7 +68,7 @@ function resolvePrNumber(args, env) {
 function emitAnnotations(findings, logger) {
   for (const f of findings) {
     const level = f.severity === "warn" ? "warning" : "error";
-    logger.log(`::${level} file=${f.file},line=1::${f.detail} (found: ${f.actual})`);
+    logger.log(`::${level} file=${escapeProperty(f.file)},line=1::${escapeData(`${f.detail} (found: ${f.actual})`)}`);
   }
 }
 
