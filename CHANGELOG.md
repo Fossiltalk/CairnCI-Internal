@@ -51,6 +51,18 @@ workflows by major tag (e.g. `@v1`); see
 
 ### Fixed
 
+- **Consumers owned by another account or organization never received
+  `SFDX_AUTH_URL`.** `sf-validate.yml` and `sf-deploy.yml` declared no secrets
+  and required `secrets: inherit`, but GitHub only honors `inherit` for reusable
+  workflows in the same organization or enterprise, so every external consumer
+  failed pre-flight with "SFDX_AUTH_URL secret is empty or not set". Both
+  workflows now declare `SFDX_AUTH_URL` as an optional `workflow_call` secret,
+  so callers can map it explicitly (`secrets: { SFDX_AUTH_URL: ... }`); the
+  docs and example callers now do so. `secrets: inherit` keeps working for
+  same-owner callers, and an `SFDX_AUTH_URL` secret on the GitHub Environment
+  named by `environment` still takes precedence inside the job. The pre-flight
+  error now explains the cross-owner case.
+
 - **`field-governance-gate` silently ignored unknown `require` constraints.** A
   typo'd or unsupported key inside a constraints object was dropped, so a
   policy that looked configured did nothing — a `severty` typo would leave a

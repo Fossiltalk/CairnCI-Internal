@@ -88,9 +88,14 @@ on:
         required: false
         type: string
         default: ".cairnci/extensions.json"
-# Callers must use `secrets: inherit` so `secrets.SFDX_AUTH_URL` resolves
-# (repo-level, or environment-scoped if the caller job is environment-bound).
-# See sf-deploy.yml for why we don't declare it explicitly.
+    secrets:
+      SFDX_AUTH_URL:
+        description: "SFDX auth URL (force://...) of the target org. Map it explicitly under the caller job's `secrets:` key when your repo is owned by a different account or organization than CairnCI-Public; `secrets: inherit` only crosses into reusable workflows of the same organization or enterprise. Same-owner callers may keep `secrets: inherit`. When the job is bound to a GitHub Environment (`environment` input) that holds a secret of this name, the environment secret takes precedence."
+        required: false
+# SFDX_AUTH_URL is declared optional above so callers owned by another account or
+# organization can pass it explicitly (`secrets: inherit` does not cross owners).
+# If the job is environment-bound, GitHub gives the environment's secret of the
+# same name precedence, so environment-scoped auth keeps working either way.
 
 jobs:
   validate:
@@ -113,7 +118,7 @@ jobs:
           SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
         run: |
           if [ -z "${SFDX_AUTH_URL:-}" ]; then
-            echo "::error::SFDX_AUTH_URL secret is empty or not set." >&2
+            echo "::error::SFDX_AUTH_URL secret is empty or not set. If your repo is owned by a different account or organization than CairnCI-Public, \`secrets: inherit\` passes nothing: map SFDX_AUTH_URL explicitly under the caller job's \`secrets:\` key instead (see docs/consumer-setup.md)." >&2
             exit 1
           fi
 

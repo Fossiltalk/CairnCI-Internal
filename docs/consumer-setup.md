@@ -77,14 +77,24 @@ on:
     paths: ["force-app/**"]
 jobs:
   validate:
-    uses: Fossiltalk/CairnCI/.github/workflows/sf-validate.yml@v1
-    secrets: inherit
+    uses: Fossiltalk/CairnCI-Public/.github/workflows/sf-validate.yml@v1
+    secrets:
+      SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
 ```
 
-> **Use `secrets: inherit` in the caller.** Environment-scoped secrets only
-> resolve inside the reusable workflow's environment-bound job — they can't be
-> passed explicitly from the caller (the caller has no environment context). The
-> examples already do this.
+> **Pass `SFDX_AUTH_URL` explicitly, as above.** GitHub's `secrets: inherit`
+> only reaches reusable workflows in the **same organization or enterprise**.
+> Your repo is almost certainly owned by a different account than
+> `Fossiltalk/CairnCI-Public`, and there `inherit` silently passes nothing (the
+> run fails pre-flight with "SFDX_AUTH_URL secret is empty or not set").
+> Explicit mapping works for every owner. `secrets: inherit` remains fine for
+> repos under the same owner as CairnCI.
+>
+> **Environment-scoped secrets still work.** When you set the `environment`
+> input, the reusable workflow's job is bound to that GitHub Environment, and an
+> `SFDX_AUTH_URL` secret stored on it takes precedence over the value you pass.
+> (GitHub Environments on private repos need GitHub Pro, Team or Enterprise; on
+> GitHub Free, use a repository secret and leave `environment` empty.)
 
 To **enable a feature**, add its caller; to **disable** one, remove that caller
 file. To turn an optional job on/off without removing the file, gate it with an
