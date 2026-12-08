@@ -892,3 +892,41 @@ describe("reporting", () => {
     assert.match(body, /`Account.X__c`/);
   });
 });
+
+// --- bypass regressions (2026-12-08 review) ---------------------------------
+describe("parseFieldXml ignores metadata that is not the field's own", () => {
+  const wrap = (inner) => `<?xml version="1.0" encoding="UTF-8"?>\n<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">\n<fullName>X__c</fullName>\n${inner}\n</CustomField>`;
+
+  test("a lookup filter's <description> is not the field's description", () => {
+    const p = parseFieldXml(wrap("<type>Lookup</type><lookupFilter><active>true</active><description>Only active accounts</description></lookupFilter>"), "X__c");
+    assert.equal(p.values.description, undefined);
+    assert.equal(checkAttribute("description", { minLength: 5 }, p).ok, false);
+  });
+
+  test("a picklist value's <description> is not the field's description", () => {
+    const p = parseFieldXml(wrap("<type>Picklist</type><valueSet><valueSetDefinition><value><fullName>Gold</fullName><description>top tier customers</description></value></valueSetDefinition></valueSet>"), "X__c");
+    assert.equal(p.values.description, undefined);
+  });
+
+  test("a commented-out <description> does not count", () => {
+    const p = parseFieldXml(wrap("<type>Text</type><!-- <description>TODO write a real description</description> -->"), "X__c");
+    assert.equal(p.values.description, undefined);
+  });
+
+  test("a whitespace-only CDATA description does not satisfy minLength", () => {
+    const p = parseFieldXml(wrap("<type>Text</type><description><![CDATA[ ]]></description>"), "X__c");
+    assert.equal(checkAttribute("description", { minLength: 5 }, p).ok, false);
+  });
+
+  test("CDATA and entities decode to the real text", () => {
+    const p = parseFieldXml(wrap("<type>Text</type><description><![CDATA[Revenue & <margin>]]></description>"), "X__c");
+    assert.equal(p.values.description.value, "Revenue & <margin>");
+    const q = parseFieldXml(wrap("<type>Text</type><description>Q&amp;A owner&#39;s note</description>"), "X__c");
+    assert.equal(q.values.description.value, "Q&A owner's note");
+  });
+
+  test("the field's own description still counts next to nested ones", () => {
+    const p = parseFieldXml(wrap("<description>Primary account for billing</description><type>Lookup</type><lookupFilter><description>Only active</description></lookupFilter>"), "X__c");
+    assert.equal(p.values.description.value, "Primary account for billing");
+  });
+});

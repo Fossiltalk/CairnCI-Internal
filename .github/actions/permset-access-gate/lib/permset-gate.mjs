@@ -198,10 +198,86 @@ export function classifyPath(relPath, sourceDir) {
   return null;
 }
 
-/** First `<tag>...</tag>` text content (trimmed) or null. */
+/**
+ * XML comments are not metadata, so drop them before any tag matching (a
+ * commented-out <fieldPermissions> or <description> must not count). CDATA
+ * sections become escaped text so the tag scanner never mistakes their
+ * content for elements; decodeXmlText turns both back into plain text.
+ */
+function normalizeXml(xml) {
+  // One left-to-right scan, so text inside a comment or CDATA is never
+  // re-interpreted (a regex-replace chain can be fooled by nested openers).
+  const src = String(xml ?? "");
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const c = src.indexOf("<!--", i);
+    const d = src.indexOf("<![CDATA[", i);
+    const next = c === -1 ? d : d === -1 ? c : Math.min(c, d);
+    if (next === -1) { out += src.slice(i); break; }
+    out += src.slice(i, next);
+    if (next === c) {
+      const end = src.indexOf("-->", c + 4);
+      if (end === -1) break; // unterminated comment: drop the rest
+      i = end + 3;
+    } else {
+      const end = src.indexOf("]]>", d + 9);
+      const text = src.slice(d + 9, end === -1 ? src.length : end);
+      out += text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      i = end === -1 ? src.length : end + 3;
+    }
+  }
+  return out;
+}
+/** Decode the predefined and numeric XML entities in element text. */
+function decodeXmlText(s) {
+  const named = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
+  return s.replace(/&(#x[0-9a-f]+|#[0-9]+|lt|gt|amp|quot|apos);/gi, (m, e) => {
+    if (e[0] !== "#") return named[e.toLowerCase()] ?? m;
+    const cp = e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+    try { return String.fromCodePoint(cp); } catch { return m; }
+  });
+}
+/**
+ * Only the root element's direct *leaf* children, re-serialized as
+ * `<name>text</name>`. Nested elements (lookupFilter, valueSet, picklist
+ * values, summaryFilterItems, ...) can carry their own <description> or
+ * <required>, which must never be read as the field's own.
+ */
+function topLevelLeaves(xml) {
+  // Metadata files have a single root (<CustomField>, <CustomObject>). A bare
+  // fragment (as in unit tests) gets a synthetic one so its elements count as
+  // top-level.
+  const body = xml.replace(/<\?xml[\s\S]*?\?>/, "").trim();
+  const root = body.match(/^<([A-Za-z_][\w.:-]*)\b/);
+  const wrapsChildren = root && new RegExp(`</${root[1]}>$`).test(body)
+    && /</.test(body.slice(body.indexOf(">") + 1, body.lastIndexOf("</")));
+  if (!wrapsChildren) xml = `<root>${body}</root>`;
+  const re = /<(\/?)([A-Za-z_][\w.:-]*)\b[^>]*?(\/?)>/g;
+  let depth = 0, out = "", start = -1, name = null, nested = false, m;
+  while ((m = re.exec(xml)) !== null) {
+    const closing = m[1] === "/", selfClosing = m[3] === "/";
+    if (!closing && selfClosing) {
+      if (depth === 1) out += `<${m[2]}></${m[2]}>`;
+      else if (depth >= 2) nested = true;
+      continue;
+    }
+    if (!closing) {
+      depth++;
+      if (depth === 2) { start = re.lastIndex; name = m[2]; nested = false; }
+      else if (depth > 2) nested = true;
+    } else {
+      if (depth === 2 && !nested && m[2] === name) out += `<${name}>${xml.slice(start, m.index)}</${name}>`;
+      depth--;
+    }
+  }
+  return out;
+}
+
+/** First `<tag>...</tag>` text content (entity-decoded, trimmed) or null. */
 function firstTag(xml, name) {
   const m = xml.match(new RegExp(`<${name}>\\s*([\\s\\S]*?)\\s*</${name}>`, "i"));
-  return m ? m[1].trim() : null;
+  return m ? decodeXmlText(m[1]).trim() : null;
 }
 /** Boolean `<tag>true</tag>` (case-insensitive). */
 function boolTag(xml, name) {
@@ -222,7 +298,9 @@ function allBlocks(xml, name) {
  * filename (authoritative API name). A `<formula>` element (not
  * `<formulaTreatBlanksAs>`) marks a formula field.
  */
-export function parseFieldXml(xml, fieldName) {
+export function parseFieldXml(rawXml, fieldName) {
+  // Judge only the field's own top-level elements, with comments removed.
+  const xml = topLevelLeaves(normalizeXml(rawXml));
   const type = firstTag(xml, "type");
   return {
     type,
@@ -240,12 +318,15 @@ export function parseFieldXml(xml, fieldName) {
 }
 
 /** Object-meta attributes: master-detail children set sharingModel ControlledByParent. */
-export function parseObjectXml(xml) {
+export function parseObjectXml(rawXml) {
+  const xml = topLevelLeaves(normalizeXml(rawXml));
   return { controlledByParent: (firstTag(xml, "sharingModel") || "").toLowerCase() === "controlledbyparent" };
 }
 
 /** Parse a permission set's field/object permission entries into lookup Maps. */
-export function parsePermissionSet(xml) {
+export function parsePermissionSet(rawXml) {
+  // A commented-out grant is not a grant.
+  const xml = normalizeXml(rawXml);
   const fieldPermissions = new Map();
   for (const block of allBlocks(xml, "fieldPermissions")) {
     const field = firstTag(block, "field");

@@ -102,3 +102,31 @@ jobs:
       tests: CairnCiSmokeTest
       min-coverage: "75"
     secrets: inherit
+
+  # A failing scheduled or main-branch run means CairnCI's real-org coverage is
+  # gone (it failed silently every week from 2026-10 to 2026-12 on a dead org
+  # login). Open or update one tracking issue so a person actually sees it.
+  alert-on-failure:
+    name: Alert on failure
+    needs: [perm-delta-no-destructive, perm-delta-destructive, perm-full-no-destructive, perm-full-destructive]
+    if: failure() && (github.event_name == 'schedule' || github.event_name == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the tracking issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          title="Integration permutations are failing on main"
+          body="The ${EVENT} run of the integration permutations failed: ${RUN_URL}. If every permutation fails at 'Authenticate to target org', the SFDX_AUTH_URL secret on environment \`main\` has expired or been revoked."
+          num="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty' || true)"
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

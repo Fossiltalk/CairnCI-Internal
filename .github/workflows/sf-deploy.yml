@@ -284,6 +284,7 @@ jobs:
           if [ -z "$from" ] || [ "$from" = "0000000000000000000000000000000000000000" ]; then
             from="$(git rev-parse HEAD^ 2>/dev/null || echo HEAD)"
           fi
+          echo "from=$(git rev-parse "$from")" >> "$GITHUB_OUTPUT"
           if [ "$DELTA" != "true" ]; then
             echo "Full-branch mode: deploying the entire '$SRC_DIR'."
             echo "deploy-dir=$SRC_DIR" >> "$GITHUB_OUTPUT"
@@ -318,6 +319,11 @@ jobs:
           echo "deploy-dir=changed-sources/$SRC_DIR" >> "$GITHUB_OUTPUT"
           if grep -q "<types>" changed-sources/package/package.xml 2>/dev/null; then
             echo "has-changes=true" >> "$GITHUB_OUTPUT"
+          elif [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && grep -q "<types>" changed-sources/destructiveChanges/destructiveChanges.xml 2>/dev/null; then
+            # Deletions only: the additive package is empty, but there is still work.
+            # Without this the change went green and the deletions never reached the org.
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+            echo "Only deletions changed — deploying the destructive changes."
           else
             echo "has-changes=false" >> "$GITHUB_OUTPUT"
             echo "No deployable metadata changed — nothing to deploy."
@@ -475,6 +481,7 @@ jobs:
           EOF
 
       - name: Deploy rules — Deactivate
+        id: rules-deactivate
         if: steps.split-rules.outputs.has-rules == 'true'
         shell: bash
         env:
@@ -483,12 +490,14 @@ jobs:
         run: |
           set -euo pipefail
           echo "Deploying rule deactivation..."
+          # No --test-level: rule packages never contain Apex, so the org default runs
+          # no tests — and production orgs reject an explicit NoTestRun.
           sf project deploy start \
             --source-dir "changed-sources/deactivate-src/${SRC_DIR}" \
-            --test-level NoTestRun \
             --wait "$WAIT"
 
       - name: Deploy OmniStudio Standard Runtime — first
+        id: omnistudio-first
         if: steps.split-omnistudio.outputs.has-omnistudio == 'true'
         shell: bash
         env:
@@ -524,31 +533,55 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          DELTA_FROM: ${{ steps.delta.outputs.from }}
+          DELTA: ${{ env.EFFECTIVE_DELTA }}
+          ALLOW_DESTRUCTIVE: ${{ env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES }}
         run: |
           set -euo pipefail
           jobId=""
-          if command -v gh >/dev/null 2>&1; then
-            # Newest-first list of non-expired validation artifacts.
-            ids="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
-              --jq '[.artifacts[] | select(.name|startswith("sf-validation-")) | select(.expired==false)] | sort_by(.created_at) | reverse | .[].id' 2>/dev/null || true)"
-            for id in $ids; do
-              if gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > art.zip 2>/dev/null && unzip -o art.zip >/dev/null 2>&1; then
-                sha="$(node -e 'try{process.stdout.write((require("./validation.json").sha)||"")}catch(e){}' 2>/dev/null || true)"
-                jid="$(node -e 'try{process.stdout.write((require("./validation.json").jobId)||"")}catch(e){}' 2>/dev/null || true)"
-                rm -f validation.json art.zip
-                # Only reuse when the validated commit is an ancestor of HEAD, so the
-                # exact validated changes are what we deploy (true for merge commits,
-                # false for squash/rebase -> safe full-deploy fallback).
-                if [ -n "$sha" ] && [ -n "$jid" ] && git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
-                  jobId="$jid"
-                  echo "Reusing validation $jobId (validated commit $sha is an ancestor of HEAD)."
-                  break
-                fi
-              fi
-            done
-          else
-            echo "::notice::gh CLI not available on this runner — will run a full deploy."
+          if ! command -v gh >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+            echo "::notice::gh or unzip not available on this runner — will run a full deploy."
+            echo "job-id=" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          # A validation is reused only if it validated EXACTLY what this deploy would
+          # send: same HEAD tree, same delta-base tree, same delta/destructive mode.
+          # Anything else (a stale base, another PR, a later commit) -> full deploy.
+          headTree="$(git rev-parse 'HEAD^{tree}')"
+          baseTree="$(git rev-parse "${DELTA_FROM}^{tree}")"
+          repoId="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .id 2>/dev/null || true)"
+          if ! [[ "$repoId" =~ ^[0-9]+$ ]]; then
+            echo "::notice::Could not read repository id — will run a full deploy."
+            echo "job-id=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Only artifacts uploaded by runs of THIS repository's own branches: never
+          # from fork PRs, whose workflows the fork author controls. Newest first.
+          ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select((.name|startswith(\"sf-validation-\")) and (.expired==false) and (.workflow_run.repository_id==${repoId}) and (.workflow_run.head_repository_id==${repoId})) | \"\(.created_at) \(.id)\"" 2>/dev/null \
+            | sort -r | awk '{print $2}' || true)"
+          # Never unpack an artifact into the checkout: read only validation.json,
+          # from a scratch directory outside the workspace.
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          for id in $ids; do
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "$scratch/a.zip" 2>/dev/null || continue
+            unzip -p "$scratch/a.zip" validation.json > "$scratch/v.json" 2>/dev/null || continue
+            jid="$(HEAD_TREE="$headTree" BASE_TREE="$baseTree" V="$scratch/v.json" node -e '
+              const e=process.env; let v;
+              try { v=JSON.parse(require("fs").readFileSync(e.V,"utf8")); } catch { process.exit(0); }
+              const ok = v && v.version===2
+                && v.tree===e.HEAD_TREE && v.baseTree===e.BASE_TREE
+                && v.delta===(e.DELTA==="true") && v.allowDestructive===(e.ALLOW_DESTRUCTIVE==="true")
+                && typeof v.jobId==="string" && /^0Af[0-9A-Za-z]{12,15}$/.test(v.jobId);
+              if (ok) process.stdout.write(v.jobId);' 2>/dev/null || true)"
+            if [ -n "$jid" ]; then
+              jobId="$jid"
+              echo "Reusing validation $jobId (artifact $id validated this exact tree against this exact base)."
+              break
+            fi
+          done
+          [ -n "$jobId" ] || echo "No validation matches this exact change set — will run a full deploy."
           echo "job-id=$jobId" >> "$GITHUB_OUTPUT"
 
       - name: Deploy (quick deploy, fallback to full)
@@ -612,6 +645,11 @@ jobs:
             _use_delta_pkg_dir
             args=(project deploy start --manifest changed-sources/main-pkg.xml \
               --test-level "$TEST_LEVEL" --wait "$WAIT")
+          # Destructive changes ride along with the split paths too; previously the
+          # rules/OmniStudio branch silently dropped them.
+          if [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && grep -q "<types>" changed-sources/destructiveChanges/destructiveChanges.xml 2>/dev/null; then
+            args+=(--post-destructive-changes changed-sources/destructiveChanges/destructiveChanges.xml)
+          fi
           elif [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && [ -f changed-sources/destructiveChanges/destructiveChanges.xml ]; then
             if [ "${DELTA:-}" = "true" ]; then
               # Delta mode: package.xml is already scoped to changed metadata
@@ -635,6 +673,7 @@ jobs:
           sf "${args[@]}"
 
       - name: Deploy rules — Activate
+        id: rules-activate
         if: steps.split-rules.outputs.has-rules == 'true'
         shell: bash
         env:
@@ -657,6 +696,38 @@ jobs:
       # Post-deploy extension phases. post-deploy-failure runs BEFORE the git
       # rollback below so notification/analysis extensions always see the
       # failed state; the rollback step still runs afterwards.
+      # The rule and OmniStudio split paths commit to the org in separate deploys,
+      # so a later failure leaves the org PARTLY changed — Salesforce only rolls
+      # back the deploy that failed. Say exactly what was left behind, loudly.
+      - name: Report org changes left by a failed split deploy
+        if: failure() && (steps.rules-deactivate.outcome == 'success' || steps.omnistudio-first.outcome == 'success')
+        shell: bash
+        env:
+          RULES_DEACTIVATED: ${{ steps.rules-deactivate.outcome == 'success' && steps.rules-activate.outcome != 'success' }}
+          OMNI_DEPLOYED: ${{ steps.omnistudio-first.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          # The ${...} below is a JS template literal, not a shell expansion.
+          # shellcheck disable=SC2016
+          list() { node -e 'const x=require("fs").readFileSync(process.argv[1],"utf8");const out=[];for(const t of x.matchAll(/<types>([\s\S]*?)<\/types>/g)){const n=(t[1].match(/<name>([^<]*)<\/name>/)||[])[1];for(const m of t[1].matchAll(/<members>([^<]*)<\/members>/g))out.push(`${n}: ${m[1]}`);}console.log(out.map(l=>"- "+l).join("\n")||"- (could not list)")' "$1" 2>/dev/null || echo "- (could not list $1)"; }
+          {
+            echo "## ⚠️ Deploy failed after earlier steps already changed the org"
+            if [ "$RULES_DEACTIVATED" = "true" ]; then
+              echo
+              echo "These matching/duplicate rules were **deactivated** and were **not re-activated**. They are inactive in the org now — re-activate them, or re-run the deploy once it is fixed:"
+              list changed-sources/rules-pkg.xml
+            fi
+            if [ "$OMNI_DEPLOYED" = "true" ]; then
+              echo
+              echo "This OmniStudio metadata was **deployed and stays live**, while the rest of the change was rolled back by Salesforce:"
+              list changed-sources/omnistudio-pkg.xml
+              echo
+              echo "A git rollback (rollback-strategy) does not undo it; git and the org now differ for these components."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$RULES_DEACTIVATED" != "true" ] || echo "::error::Matching/duplicate rules were left INACTIVE in the org after a failed deploy. See the job summary for the list."
+          [ "$OMNI_DEPLOYED" != "true" ] || echo "::error::OmniStudio metadata was deployed before the rest of the change failed; it stays live in the org. See the job summary."
+
       - name: Extensions — post-deploy-success
         if: success()
         uses: Fossiltalk/CairnCI-Public/.github/actions/extension-caller@v1

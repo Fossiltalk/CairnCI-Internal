@@ -23,6 +23,11 @@ import {
   upsertStickyComment,
 } from "./lib/permset-gate.mjs";
 
+// GitHub workflow-command escaping. Values come from the PR's own XML, so a
+// newline or "::" in them must not be able to start a new command (forged
+// annotations, ::stop-commands::).
+const escapeData = (s) => String(s ?? "").replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
@@ -59,7 +64,7 @@ function resolvePrNumber(args, env) {
 function emitAnnotations(findings, logger) {
   for (const f of findings) {
     const level = f.severity === "warn" ? "warning" : "error";
-    logger.log(`::${level}::[${f.permissionSet}] ${f.detail} (found: ${f.actual})`);
+    logger.log(`::${level}::${escapeData(`[${f.permissionSet}] ${f.detail} (found: ${f.actual})`)}`);
   }
 }
 

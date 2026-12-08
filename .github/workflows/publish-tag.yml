@@ -2,12 +2,13 @@
 # the PUBLIC Fossiltalk/CairnCI-Public repo, which is what consumers pin
 # (e.g. Fossiltalk/CairnCI-Public/.github/workflows/sf-validate.yml@v1).
 #
-# IMPORTANT: this does NOT mirror the internal repo. CairnCI-Internal is a
-# private working space that also holds a full org-metadata export under
-# force-app/, the export tooling under scripts/, test fixtures, and
-# internal-only CI. Only the curated allowlist below may ever reach the public
-# repo. The publish rebuilds the public tree from that allowlist (clean slate),
-# so the internal git history and any non-allowlisted files never leave.
+# IMPORTANT: this does NOT mirror the internal repo. CairnCI-Internal is the
+# (publicly visible) development repo: it also holds a full org-metadata export
+# under force-app/, the export tooling under scripts/, test fixtures, and
+# internal-only CI. CairnCI-Public is the published, version-numbered surface
+# consumers pin to. Only the curated allowlist below reaches it; the publish
+# rebuilds the public tree from that allowlist (clean slate), so consumers get
+# a small, stable tree with only released files.
 #
 # Push an exact semver tag to CairnCI-Internal to release, e.g. `v1.0.0`. The
 # workflow republishes the curated content to CairnCI-Public's main and pushes
@@ -28,12 +29,39 @@ on:
 permissions:
   contents: read
 
+# One writer to CairnCI-Public at a time (shared with sf-cli-compat-probe.yml),
+# so concurrent publishes can't race on its main branch or tags.
+concurrency:
+  group: cairnci-public-writes
+  cancel-in-progress: false
+
 jobs:
   publish-tag:
     name: Publish ${{ github.ref_name }} → CairnCI-Public
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # needed to prove the tag is on main
+
+      - name: Check the tag is a releasable version on main
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Only final releases move the alias consumers pin to: no v1.4.0-rc.1,
+          # no v1.4, no v1-foo.
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a final release tag (vMAJOR.MINOR.PATCH). Nothing published." >&2
+            exit 1
+          fi
+          # Only reviewed, merged code is released: the tagged commit must be on main.
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$TAG points at a commit that is not on main. Merge first, then tag. Nothing published." >&2
+            exit 1
+          fi
 
       - name: Generate GitHub App token
         id: app-token
@@ -103,12 +131,8 @@ jobs:
             exit 1
           fi
 
-          if git diff --cached --quiet; then
-            echo "No content changes — pushing tags to existing HEAD."
-          else
-            git commit -m "publish: CairnCI ${TAG}"
-            git push origin HEAD:main
-          fi
+          # Every check happens BEFORE anything is pushed, so a refused release
+          # leaves CairnCI-Public exactly as it was.
 
           # Exact semver tag (immutable — never force). Fail loudly if it already
           # exists on the public repo, rather than silently re-pointing it.
@@ -116,9 +140,25 @@ jobs:
             echo "::error::Tag ${TAG} already exists on CairnCI-Public; refusing to move an immutable release tag." >&2
             exit 1
           fi
-          git tag "${TAG}"
-          git push origin "refs/tags/${TAG}"
 
-          # Floating major alias (e.g. v1) — force-updated to the new release.
+          # Never move main or the major alias backwards: a late hotfix tag (say
+          # v1.2.1 after v1.3.0) would otherwise roll every @v1 consumer back.
+          newest="$(git ls-remote --tags --refs origin "refs/tags/${MAJOR_TAG}.*" \
+            | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$TAG" | sort -V | tail -n1)" != "$TAG" ]; then
+            echo "::error::${TAG} is older than the published ${newest}; refusing to move main and ${MAJOR_TAG} backwards." >&2
+            exit 1
+          fi
+
+          if git diff --cached --quiet; then
+            echo "No content changes — tagging the existing HEAD."
+          else
+            git commit -m "publish: CairnCI ${TAG}"
+          fi
+          git tag "${TAG}"
           git tag "${MAJOR_TAG}" --force
-          git push origin "refs/tags/${MAJOR_TAG}" --force
+
+          # One atomic push: main, the exact tag and the floating alias land
+          # together or not at all, so a failure can't leave a half-published
+          # release (main moved but no tag, or tag but stale alias).
+          git push --atomic origin HEAD:main "refs/tags/${TAG}" "+refs/tags/${MAJOR_TAG}"

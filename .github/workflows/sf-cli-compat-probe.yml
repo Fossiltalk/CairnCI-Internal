@@ -27,6 +27,7 @@ on:
 permissions:
   contents: write # commit compatibility files to main
   actions: write # trigger the bump workflow on a validated new version
+  issues: write # open/update a tracking issue when the probe can't run
 
 jobs:
   resolve:
@@ -114,13 +115,60 @@ jobs:
       min-coverage: "75"
     secrets: inherit
 
+  # Control: the same delta validation on the PINNED, known-good CLI. If this
+  # fails too, the environment is broken (dead org auth, org limits, outage),
+  # not the new CLI — and the result says nothing about CLI compatibility.
+  probe-control:
+    name: "control — pinned CLI, delta"
+    needs: resolve
+    uses: ./.github/workflows/sf-validate.yml
+    with:
+      environment: main
+      source-dir: tests/fixtures/force-app
+      sf-cli-version: ${{ needs.resolve.outputs.pinned_cli }}
+      delta: ${{ 'true' }}
+      allow-destructive-changes: ${{ 'false' }}
+      test-level: RunLocalTests
+      min-coverage: "75"
+    secrets: inherit
+
   record:
     name: Record + publish compatibility
-    needs: [resolve, probe-delta, probe-full]
+    needs: [resolve, probe-delta, probe-full, probe-control]
     if: always() && needs.resolve.result == 'success'
     runs-on: ubuntu-latest
+    # Shares the CairnCI-Public writer lock with publish-tag.yml.
+    concurrency:
+      group: cairnci-public-writes
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
+
+      # Inconclusive: the known-good pinned CLI failed too, so a failure of the
+      # latest CLI can't be blamed on it. Record and publish nothing (the public
+      # table previously showed every new CLI as failing because of a dead org
+      # login), open or update a tracking issue, and fail the run so it's seen.
+      - name: Stop if the probe environment itself is broken
+        if: needs.probe-control.result != 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTROL: ${{ needs.probe-control.result }}
+          PINNED: ${{ needs.resolve.outputs.pinned_cli }}
+          LATEST: ${{ needs.resolve.outputs.latest_cli }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="CLI compatibility probe is inconclusive: the pinned-CLI control run fails"
+          body="The control validation on the pinned sf CLI ${PINNED} ended '${CONTROL}', so the probe of ${LATEST} cannot be judged and nothing was recorded or published. Usual cause: the org auth secret for environment \`main\` (SFDX_AUTH_URL) is expired or revoked. Latest run: ${RUN_URL}"
+          num="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty' || true)"
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
+          echo "::error::Probe inconclusive: the pinned-CLI control failed (${CONTROL}). Nothing recorded or published. See the tracking issue."
+          exit 1
 
       - name: Update compatibility record
         id: rec
