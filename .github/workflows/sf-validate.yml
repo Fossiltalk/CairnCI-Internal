@@ -262,16 +262,28 @@ jobs:
           ALLOW_DESTRUCTIVE: ${{ env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE_SHA: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          # Resolve the "from" ref: PR base branch, push predecessor, or HEAD^.
-          if [ -n "$BASE_REF" ]; then
+          # Resolve the "from" ref. A pull_request checkout is GitHub's merge commit
+          # (base + PR head): its first parent is exactly the base it was validated
+          # against. origin/<base> is NOT — the base branch may have moved since the
+          # event (later pushes, or a re-run days later), which would diff against
+          # the wrong tree and could even mark newer base files as deletions.
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            from="$(git rev-parse 'HEAD^1')"
+          elif [ -n "${MERGE_GROUP_BASE_SHA:-}" ]; then
+            from="$MERGE_GROUP_BASE_SHA"
+          elif [ -n "$BASE_REF" ]; then
             from="origin/${BASE_REF}"
           elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
             from="$BEFORE_SHA"
           else
             from="$(git rev-parse HEAD^ 2>/dev/null || echo HEAD)"
           fi
+          echo "Delta base: $from"
+          echo "from=$(git rev-parse "$from")" >> "$GITHUB_OUTPUT"
           if [ "$DELTA" != "true" ]; then
             echo "Full-branch mode: validating the entire '$SRC_DIR'."
             echo "deploy-dir=$SRC_DIR" >> "$GITHUB_OUTPUT"
@@ -306,6 +318,11 @@ jobs:
           echo "deploy-dir=changed-sources/$SRC_DIR" >> "$GITHUB_OUTPUT"
           if grep -q "<types>" changed-sources/package/package.xml 2>/dev/null; then
             echo "has-changes=true" >> "$GITHUB_OUTPUT"
+          elif [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && grep -q "<types>" changed-sources/destructiveChanges/destructiveChanges.xml 2>/dev/null; then
+            # Deletions only: the additive package is empty, but there is still work.
+            # Without this the change went green and the deletions never reached the org.
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+            echo "Only deletions changed — validateing the destructive changes."
           else
             echo "has-changes=false" >> "$GITHUB_OUTPUT"
             echo "No deployable metadata changed — nothing to validate."
@@ -433,9 +450,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "Validating rule deactivation (check-only)..."
+          # No --test-level: rule packages never contain Apex, so the org default runs
+          # no tests — and production orgs reject an explicit NoTestRun.
           sf project deploy validate \
             --source-dir "changed-sources/deactivate-src/${SRC_DIR}" \
-            --test-level NoTestRun \
             --wait "$WAIT"
 
       - name: Validate (check-only)
@@ -448,6 +466,7 @@ jobs:
           TESTS: ${{ env.EFFECTIVE_TESTS }}
           WAIT: ${{ env.EFFECTIVE_WAIT }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DELTA_FROM: ${{ steps.delta.outputs.from }}
           EFFECTIVE_RULE_DEPLOY: ${{ env.EFFECTIVE_RULE_DEPLOY }}
           HAS_RULES: ${{ steps.split-rules.outputs.has-rules }}
           ALLOW_DESTRUCTIVE: ${{ env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES }}
@@ -473,6 +492,11 @@ jobs:
             _use_delta_pkg_dir
             args=(project deploy validate --manifest changed-sources/main-pkg.xml \
               --test-level "$TEST_LEVEL" --wait "$WAIT" --json)
+          # Destructive changes ride along with the split paths too; previously the
+          # rules/OmniStudio branch silently dropped them.
+          if [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && grep -q "<types>" changed-sources/destructiveChanges/destructiveChanges.xml 2>/dev/null; then
+            args+=(--post-destructive-changes changed-sources/destructiveChanges/destructiveChanges.xml)
+          fi
           elif [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && [ -f changed-sources/destructiveChanges/destructiveChanges.xml ]; then
             if [ "${DELTA:-}" = "true" ]; then
               # Delta mode: package.xml is already scoped to changed metadata
@@ -503,8 +527,16 @@ jobs:
           set -e
           echo "$out"
           jobId="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);process.stdout.write((j.result&&j.result.id)||"")}catch(e){}})')"
-          coveragePct="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);const cov=(j.result&&j.result.details&&j.result.details.runTestResult&&j.result.details.runTestResult.codeCoverage)||[];const total=cov.reduce((s,c)=>s+(c.numLocations||0),0);const covered=cov.reduce((s,c)=>s+((c.numLocations||0)-(c.numLocationsNotCovered||0)),0);process.stdout.write(total>0?String(Math.floor(covered/total*100)):"100")}catch(e){process.stdout.write("100")}})')"
-          printf '{"jobId":"%s","sha":"%s"}\n' "$jobId" "${HEAD_SHA:-}" > validation.json
+          coveragePct="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);const rtr=j.result&&j.result.details&&j.result.details.runTestResult;const raw=rtr&&rtr.codeCoverage;if(raw!==undefined&&!Array.isArray(raw)&&typeof raw!=="object")throw new Error("shape");const cov=raw===undefined?[]:(Array.isArray(raw)?raw:[raw]);const total=cov.reduce((s,c)=>s+(c.numLocations||0),0);const covered=cov.reduce((s,c)=>s+((c.numLocations||0)-(c.numLocationsNotCovered||0)),0);process.stdout.write(total>0?String(Math.floor(covered/total*100)):"100")}catch(e){process.stdout.write("unknown")}})')"
+          # Record exactly what was validated. sf-deploy reuses this job-id only when
+          # its own HEAD tree and delta-base tree match these, so a quick deploy can
+          # never ship a package built from different content (a stale base, another
+          # PR, or a later commit). Trees, not commit SHAs, so squash and rebase
+          # merges of an up-to-date PR still qualify.
+          JOB_ID="$jobId" \
+          TREE="$(git rev-parse 'HEAD^{tree}')" \
+          BASE_TREE="$(git rev-parse "${DELTA_FROM}^{tree}")" \
+          node -e 'const e=process.env;require("fs").writeFileSync("validation.json",JSON.stringify({version:2,jobId:e.JOB_ID||"",sha:e.HEAD_SHA||"",tree:e.TREE,baseTree:e.BASE_TREE,delta:e.DELTA==="true",allowDestructive:e.ALLOW_DESTRUCTIVE==="true"})+"\n")'
           echo "job-id=$jobId" >> "$GITHUB_OUTPUT"
           echo "coverage=$coveragePct" >> "$GITHUB_OUTPUT"
           [ "$code" -eq 0 ] || { echo "::error::Validation failed." >&2; exit "$code"; }
@@ -518,9 +550,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "Validating rule activation (check-only)..."
+          # No --test-level: rule packages never contain Apex, so the org default runs
+          # no tests — and production orgs reject an explicit NoTestRun.
           sf project deploy validate \
             --manifest changed-sources/rules-pkg.xml \
-            --test-level NoTestRun \
             --wait "$WAIT"
 
       - name: Check test coverage
@@ -531,6 +564,15 @@ jobs:
           MIN_COVERAGE: ${{ env.EFFECTIVE_MIN_COVERAGE }}
         run: |
           set -euo pipefail
+          # Fail closed: a malformed threshold or an unreadable result must not pass.
+          if ! [[ "${MIN_COVERAGE}" =~ ^[0-9]+$ ]] || [ "${MIN_COVERAGE}" -gt 100 ]; then
+            echo "::error::minCoverage must be a whole number from 0 to 100 (got '${MIN_COVERAGE}')." >&2
+            exit 1
+          fi
+          if ! [[ "${COVERAGE}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not read test coverage from the validation result (got '${COVERAGE}'); refusing to pass the coverage gate." >&2
+            exit 1
+          fi
           echo "Measured coverage: ${COVERAGE}%  (required >= ${MIN_COVERAGE}%)"
           if [ "${COVERAGE}" -lt "${MIN_COVERAGE}" ]; then
             echo "::error::Test coverage ${COVERAGE}% is below the required minimum of ${MIN_COVERAGE}%." >&2
@@ -542,7 +584,7 @@ jobs:
         if: steps.validate.outputs.job-id != ''
         uses: actions/upload-artifact@v7
         with:
-          name: sf-validation-${{ github.event.pull_request.head.sha }}
+          name: sf-validation-${{ github.event.pull_request.head.sha || github.sha }}
           path: validation.json
           retention-days: 10
 
