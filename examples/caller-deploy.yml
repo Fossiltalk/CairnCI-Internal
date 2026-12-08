@@ -31,9 +31,13 @@ jobs:
       # Optional: if the deploy to the org fails, re-align git with the org.
       # 'revert-pr' is safe for protected branches; 'revert-push' pushes directly.
       # rollback-strategy: revert-pr
-    # Required for environment-scoped secrets: the SFDX_AUTH_URL stored on the
-    # GitHub Environment named above resolves inside the reusable workflow.
-    secrets: inherit
+    # Required: hands the reusable workflow your SFDX_AUTH_URL secret. Map it
+    # explicitly: `secrets: inherit` only reaches reusable workflows owned by the
+    # same organization/enterprise, and passes nothing across owners. If the
+    # GitHub Environment named above holds an SFDX_AUTH_URL secret, that one
+    # takes precedence inside the deploy job.
+    secrets:
+      SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
 
   # ---------------------------------------------------------------------------
   # Extensions — add any number of additional jobs here.
