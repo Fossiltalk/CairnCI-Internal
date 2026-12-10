@@ -154,11 +154,12 @@ export class ExtensionCaller {
     for (const ext of selected) {
       const res = this.runOne(ext, phase, context);
       results.push(res);
+      const why = res.detail ? `: ${res.detail}` : "";
       if (res.status === "error" && res.blocking) {
         failed = true;
-        this.logger.error(`::error::[${ext.id}] blocking extension failed in phase '${phase}' (exit ${res.exitCode}).`);
+        this.logger.error(`::error::[${ext.id}] blocking extension failed in phase '${phase}' (exit ${res.exitCode})${why}.`);
       } else if (res.status === "error") {
-        this.logger.warn(`::warning::[${ext.id}] non-blocking extension failed in phase '${phase}' (exit ${res.exitCode}) — continuing.`);
+        this.logger.warn(`::warning::[${ext.id}] non-blocking extension failed in phase '${phase}' (exit ${res.exitCode})${why} — continuing.`);
       } else if (res.status === "warn") {
         this.logger.warn(`::warning::[${ext.id}] reported a warning in phase '${phase}'.`);
       } else {

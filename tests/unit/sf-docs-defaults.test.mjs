@@ -40,12 +40,23 @@ test("the docs config-key table lists exactly the keys each resolver reads", () 
   for (const [short, wf] of Object.entries(WORKFLOWS)) {
     const script = stepNodeScript("Resolve configuration (input > config file > default)", wf);
     const defaults = Function(`return ${script.match(/const defaults = (\{[^\n]*\});/)[1]}`)();
-    // The validate resolver carries rollbackStrategy but nothing reads its value.
-    const used = Object.keys(defaults).filter((k) => !(short === "validate" && k === "rollbackStrategy"));
+    const used = Object.keys(defaults);
     const documented = rows.filter((r) => r.by.includes(short));
     assert.deepEqual(documented.map((r) => r.key).sort(), used.sort(), `${wf} keys`);
     for (const r of documented) {
       assert.equal(r.def.replace(/^""$/, ""), defaults[r.key], `${wf} default for ${r.key}`);
     }
   }
+});
+
+test("both resolvers share one allKeys list, the union of their defaults", () => {
+  const parse = (wf) => {
+    const script = stepNodeScript("Resolve configuration (input > config file > default)", wf);
+    const lit = (name) => Function(`return ${script.match(new RegExp(`const ${name} = ([\\[{][^\\n]*[\\]}]);`))[1]}`)();
+    return { all: lit("allKeys"), defaults: Object.keys(lit("defaults")) };
+  };
+  const v = parse("sf-validate.yml");
+  const d = parse("sf-deploy.yml");
+  assert.deepEqual(v.all, d.all);
+  assert.deepEqual([...new Set([...v.defaults, ...d.defaults])].sort(), [...v.all].sort());
 });

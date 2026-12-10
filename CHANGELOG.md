@@ -34,6 +34,16 @@ workflows by major tag (e.g. `@v1`); see
 - The toolchain bump workflow now also updates the defaults table in
   `docs/consumer-setup.md`, and a unit test fails CI if the two drift.
 
+- **Toolchain install does less work.** An exact `sf-cli-version` /
+  `sgd-version` skips the npm registry lookup, and the cache key records
+  whether sfdx-git-delta is installed (`sgdnone` otherwise), so a cache saved by
+  a full-branch run is not restored into a delta run that then reinstalls the
+  plugin on every job. The deploy job reads the repository id from
+  `github.repository_id` instead of an API call.
+- **Extension failures say why.** The extension caller's error and warning
+  annotations now include the failure reason (entry not found, clone failure
+  and so on) it already recorded.
+
 ### Fixed
 
 - **A placeholder `SFDX_AUTH_URL` failed late, at login.** Pre-flight now fails

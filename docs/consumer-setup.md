@@ -206,7 +206,9 @@ landed.
 > have already committed when a later one fails: rules can be left
 > **inactive**, and OmniStudio metadata stays **live**. The job then fails with
 > an error and lists exactly what was left changed in the job summary; a git
-> rollback does not undo those org changes. Set `rollback-strategy` (input or config) to re-align git with the org:
+> rollback does not undo those org changes.
+
+Set `rollback-strategy` (input or config) to re-align git with the org:
 
 - `none` (default) — do nothing.
 - `revert-pr` — open a PR that reverts the merged change(s). **Recommended for
@@ -263,7 +265,8 @@ using [sfdx-git-delta](https://github.com/scolladon/sfdx-git-delta) — fast, an
 the common case. Set the `delta: false` input, or `allowDeltaDeploys: false` in
 the config file (§6; `delta` is accepted there as an alias), to validate/deploy the
 **entire `source-dir`** instead. In full-branch mode the sfdx-git-delta plugin is
-not installed or used at all.
+not installed or used at all, unless `allowDestructiveChanges` is on: it then
+only detects deleted metadata.
 
 See the `rule-deploy` section (§5b) for a related constraint; that feature also requires delta mode.
 
@@ -383,14 +386,16 @@ e.g. the field gate's `.cairnci/field-policy.json` (see
 | `sgd-version`    | `6.31.0`         | Pinned like `sf-cli-version`. sfdx-git-delta dist-tag or exact version. |
 | `runs-on`        | `["ubuntu-latest"]` | JSON array string. Self-hosted: `'["self-hosted","linux"]'`. |
 | `wait`           | `60`             | Minutes to wait for the org job. |
-| `environment`    | `""` (deploy only) | GitHub Environment to deploy to. |
+| `environment`    | `""`             | GitHub Environment whose `SFDX_AUTH_URL` the job uses (and, for deploy, its protection rules). |
 | `rollback-strategy` | `none` (deploy only) | `none` / `revert-pr` / `revert-push`. See §5a. |
 | `org-mode`       | `auth-url` (validate only) | `auth-url` or `scratch` (create/delete an ephemeral scratch org from a Dev Hub). See §5c. |
 | `scratch-def-file` | `config/project-scratch-def.json` (validate only) | Scratch definition file used when `org-mode: scratch`. |
 | `min-coverage`   | `75` (validate only) | Minimum org-wide Apex coverage % required to pass. |
 | `rule-deploy`    | `false`          | `true` = 3-step path for MatchingRule/DuplicateRule (deactivate → update → activate). Delta mode only. See §5b. |
 | `omnistudio-standard-runtime-first` | `false` (deploy only) | `true` = OmniStudio Standard Runtime content deploys in its own step ahead of the rest. Delta mode only. See §5e. |
+| `allow-destructive-changes` | `false` | `true` = include deleted metadata (destructive changes). Config key `allowDestructiveChanges`. |
 | `config-file`    | `.cairnci/config.json` | Path to the optional JSON config file. |
+| `extensions-config-file` | `.cairnci/extensions.json` | Source-tracked extension hooks. See [extensions](extensions.md). |
 | `cache-toolchain` | `true`          | Cache the installed CLI and sfdx-git-delta in the Actions cache (keyed by OS, architecture and versions). Org auth is never cached. Set `false` on persistent self-hosted runners. See §8. |
 
 ## 8. Runners

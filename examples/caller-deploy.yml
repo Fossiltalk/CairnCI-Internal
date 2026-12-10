@@ -30,8 +30,7 @@ jobs:
   deploy:
     uses: Fossiltalk/CairnCI-Public/.github/workflows/sf-deploy.yml@v1
     with:
-      # Branch name == environment name. Private repo on GitHub Free: no
-      # Environments, so remove this line and use a repository secret.
+      # Branch name == environment name. GitHub Free, private repo: remove (see top).
       environment: ${{ github.ref_name }}
       source-dir: force-app
       test-level: RunLocalTests
