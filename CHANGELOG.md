@@ -54,6 +54,14 @@ workflows by major tag (e.g. `@v1`); see
   extension caller. `examples/config.json` uses `allowDeltaDeploys` and lists
   every key; `examples/caller-deploy.yml` explains what to do on GitHub Free,
   and `examples/caller-validate.yml` no longer suggests a Node 20 toolchain.
+- **Pinning a release did not pin its extension caller.** The reusable
+  workflows called `extension-caller@v1`, so `sf-*.yml@vX.Y.Z` ran whatever
+  `v1` pointed at. `publish-tag.yml` now rewrites every
+  `Fossiltalk/CairnCI-Public/.github/actions/*@v1` reference in the published
+  workflow and action files to the exact release tag, and refuses the release
+  if any self-reference is left unpinned. The floating `v1` copy then calls the
+  same exact tag. `examples/` and `docs/` keep `@v1`: there the consumer picks
+  the pin.
 
 ## [v1.4.0] - 2026-12-08
 
