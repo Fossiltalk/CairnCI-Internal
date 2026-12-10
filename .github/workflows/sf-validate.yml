@@ -56,6 +56,11 @@ on:
         required: false
         type: string
         default: ""
+      delta-base:
+        description: "Where a PR validation's delta starts. 'last-deploy' (default): the base branch's last successfully deployed commit (tag cairnci/deployed/<base>) when it exists, so the validation matches what sf-deploy will send and can be quick-deployed; otherwise the PR's merge base, as before. 'push': always the merge base. Config key: deltaBase (shared with sf-deploy.yml)."
+        required: false
+        type: string
+        default: ""
       delta:
         description: "'true' = validate only changed metadata (sfdx-git-delta); 'false' = validate the entire source-dir. Default: true."
         required: false
@@ -190,6 +195,7 @@ jobs:
           CONFIG_FILE: ${{ inputs.config-file }}
           IN_SOURCE_DIR: ${{ inputs.source-dir }}
           IN_DELTA: ${{ inputs.delta }}
+          IN_DELTA_BASE: ${{ inputs.delta-base }}
           IN_TEST_LEVEL: ${{ inputs.test-level }}
           IN_TESTS: ${{ inputs.tests }}
           IN_WAIT: ${{ inputs.wait }}
@@ -212,7 +218,7 @@ jobs:
           } else {
             console.log("No config file at '" + cfgPath + "' — using inputs/defaults.");
           }
-          const defaults = { sourceDir: "force-app", allowDeltaDeploys: "true", allowDestructiveChanges: "false", testLevel: "RunLocalTests", tests: "", wait: "60", minCoverage: "75", ruleDeploy: "false" };
+          const defaults = { sourceDir: "force-app", allowDeltaDeploys: "true", deltaBase: "last-deploy", allowDestructiveChanges: "false", testLevel: "RunLocalTests", tests: "", wait: "60", minCoverage: "75", ruleDeploy: "false" };
           // Config-file aliases (alias -> canonical key). `delta` matches the input name.
           const aliases = { delta: "allowDeltaDeploys" };
           for (const [alias, key] of Object.entries(aliases)) {
@@ -223,7 +229,7 @@ jobs:
           // Every key either workflow reads from the shared config file. Identical in
           // sf-validate.yml and sf-deploy.yml (a unit test checks); keys missing from
           // this workflow's defaults belong to the other one.
-          const allKeys = ["sourceDir", "allowDeltaDeploys", "allowDestructiveChanges", "testLevel", "tests", "wait", "minCoverage", "rollbackStrategy", "ruleDeploy", "omnistudioStandardRuntimeFirst"];
+          const allKeys = ["sourceDir", "allowDeltaDeploys", "deltaBase", "allowDestructiveChanges", "testLevel", "tests", "wait", "minCoverage", "rollbackStrategy", "ruleDeploy", "omnistudioStandardRuntimeFirst"];
           const otherWorkflowKeys = allKeys.filter((k) => !Object.hasOwn(defaults, k));
           for (const k of Object.keys(cfg)) {
             if (k === "$comment" || Object.hasOwn(defaults, k) || Object.hasOwn(aliases, k)) continue;
@@ -233,6 +239,7 @@ jobs:
           const inputs = {
             sourceDir: process.env.IN_SOURCE_DIR,
             allowDeltaDeploys: process.env.IN_DELTA, // workflow `delta` input overrides config
+            deltaBase: process.env.IN_DELTA_BASE,
             allowDestructiveChanges: process.env.IN_ALLOW_DESTRUCTIVE_CHANGES, // workflow input overrides config
             testLevel: process.env.IN_TEST_LEVEL,
             tests: process.env.IN_TESTS,
@@ -249,6 +256,7 @@ jobs:
           const map = {
             EFFECTIVE_SOURCE_DIR: "sourceDir",
             EFFECTIVE_DELTA: "allowDeltaDeploys",
+            EFFECTIVE_DELTA_BASE: "deltaBase",
             EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES: "allowDestructiveChanges",
             EFFECTIVE_TEST_LEVEL: "testLevel",
             EFFECTIVE_TESTS: "tests",
@@ -381,17 +389,23 @@ jobs:
             --duration-days 1 \
             --wait 30
 
-      - name: Prepare sources (delta or full branch)
-        id: delta
+      # Delta base. With deltaBase: last-deploy (the default), a PR into a branch
+      # that sf-deploy.yml has deployed diffs from that branch's last
+      # successfully deployed commit (tag cairnci/deployed/<base>), the same
+      # base the deploy will use, so the validation can be quick-deployed. If
+      # the tag moves between validation and deploy, the trees differ and the
+      # deploy runs in full instead, which is safe. With no usable tag, or
+      # deltaBase: push, the base is the PR's own merge base, as before.
+      - name: Choose delta base
+        id: base
         shell: bash
         env:
-          SRC_DIR: ${{ env.EFFECTIVE_SOURCE_DIR }}
-          DELTA: ${{ env.EFFECTIVE_DELTA }}
-          ALLOW_DESTRUCTIVE: ${{ env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES }}
+          DELTA_BASE: ${{ env.EFFECTIVE_DELTA_BASE }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE_SHA: ${{ github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
           # Resolve the "from" ref. A pull_request checkout is GitHub's merge commit
@@ -410,8 +424,47 @@ jobs:
           else
             from="$(git rev-parse HEAD^ 2>/dev/null || echo HEAD)"
           fi
+          case "$DELTA_BASE" in
+            push) ;;
+            last-deploy)
+              branch="${BASE_REF:-${MERGE_GROUP_BASE_REF#refs/heads/}}"
+              if [ -n "$branch" ]; then
+                enc="${branch//%/%25}"
+                enc="${enc//\//%2F}"
+                tag="cairnci/deployed/${enc}"
+                if git fetch --no-tags --quiet origin "+refs/tags/${tag}:refs/tags/${tag}" 2>/dev/null; then
+                  last="$(git rev-parse "refs/tags/${tag}^{commit}")"
+                  if git merge-base --is-ancestor "$last" HEAD; then
+                    from="$last"
+                    echo "Using the last successful deploy of '$branch' ($last, tag $tag) as the delta base: it includes base-branch changes not deployed yet."
+                  else
+                    echo "::notice::$tag is not an ancestor of this commit; diffing from the merge base. sf-deploy.yml will run a full deploy for this change."
+                  fi
+                else
+                  echo "No $tag tag (branch not deployed with deploy tracking yet); diffing from the merge base."
+                fi
+              fi
+              ;;
+            *)
+              echo "::error::deltaBase must be 'last-deploy' or 'push' (got '$DELTA_BASE')." >&2
+              exit 1
+              ;;
+          esac
           echo "Delta base: $from"
           echo "from=$(git rev-parse "$from")" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare sources (delta or full branch)
+        id: delta
+        shell: bash
+        env:
+          SRC_DIR: ${{ env.EFFECTIVE_SOURCE_DIR }}
+          DELTA: ${{ env.EFFECTIVE_DELTA }}
+          ALLOW_DESTRUCTIVE: ${{ env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES }}
+          FROM: ${{ steps.base.outputs.from }}
+        run: |
+          set -euo pipefail
+          from="$FROM"
+          echo "from=$from" >> "$GITHUB_OUTPUT"
           if [ "$DELTA" != "true" ]; then
             echo "Full-branch mode: validating the entire '$SRC_DIR'."
             echo "deploy-dir=$SRC_DIR" >> "$GITHUB_OUTPUT"
