@@ -172,9 +172,9 @@ reviewed and pinned (no external action references at run time).
    pinned version is simply "whatever you last copied."
 
 > Local `./` references resolve against **your** repo's checkout, which is why
-> vendoring works without any cross-repo plumbing. (This is also why the
-> reusable workflows are self-contained rather than split into separately
-> referenced actions.)
+> vendoring works without any cross-repo plumbing. The reusable workflows
+> reference one composite action, `extension-caller`, which step 1 copies and
+> points at your local copy.
 
 ---
 
@@ -408,9 +408,10 @@ CLI available; if `gh` is missing the deploy job simply runs a full deploy.
 
 On a persistent self-hosted runner the toolchain is already installed, so the
 Actions cache only costs upload time and cache quota: pass
-`cache-toolchain: false`. Either way, both workflows log out of the target org
-in a final `if: always()` step, so no org auth is left in the runner user's
-`~/.sf` / `~/.sfdx` after a job. Jobs on one runner share that home directory
+`cache-toolchain: false`. Either way, a job that logged in logs out of the
+target org in a final `if: always()` step and clears the global `target-org`
+default, so no org auth is left in the runner user's `~/.sf` / `~/.sfdx` after
+a job. Jobs on one runner share that home directory
 and the `target-org` alias, so do not run two CairnCI jobs at once under the
 same runner user.
 

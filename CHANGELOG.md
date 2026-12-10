@@ -44,6 +44,9 @@ workflows by major tag (e.g. `@v1`); see
   annotations now include the failure reason (entry not found, clone failure
   and so on) it already recorded.
 
+- **Config file: `null` counts as unset**, like an empty string, instead of
+  resolving to the text `null` (which, for example, turned delta mode off).
+
 ### Fixed
 
 - **A placeholder `SFDX_AUTH_URL` failed late, at login.** Pre-flight now fails

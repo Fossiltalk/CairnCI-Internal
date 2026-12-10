@@ -64,6 +64,14 @@ for (const wf of WORKFLOWS) {
     assert.doesNotMatch(log, /\$comment/);
   });
 
+  test(`${wf}: null counts as unset, and prototype names are unknown keys`, () => {
+    const { env, log } = resolve(wf, '{"allowDeltaDeploys": null, "delta": false, "wait": null, "constructor": 1}');
+    assert.equal(env.EFFECTIVE_DELTA, "false");
+    assert.equal(env.EFFECTIVE_WAIT, "60");
+    assert.match(log, /::warning::Unknown key 'constructor'/);
+    assert.doesNotMatch(log, /both 'delta'/);
+  });
+
   test(`${wf}: a non-object config file is ignored with a warning`, () => {
     const { env, log } = resolve(wf, "[1,2]");
     assert.match(log, /::warning::.*not a JSON object/);

@@ -154,7 +154,8 @@ export class ExtensionCaller {
     for (const ext of selected) {
       const res = this.runOne(ext, phase, context);
       results.push(res);
-      const why = res.detail ? `: ${res.detail}` : "";
+      // One line: a newline would end the workflow-command annotation early.
+      const why = res.detail ? `: ${res.detail.replace(/\r?\n/g, " ")}` : "";
       if (res.status === "error" && res.blocking) {
         failed = true;
         this.logger.error(`::error::[${ext.id}] blocking extension failed in phase '${phase}' (exit ${res.exitCode})${why}.`);
@@ -239,7 +240,7 @@ export class ExtensionCaller {
     }
     if (proc.status === 0) return done("ok", 0, "");
     if (proc.status === EXIT_WARN) return done("warn", EXIT_WARN, "");
-    return done("error", proc.status, `exit code ${proc.status}`);
+    return done("error", proc.status, ""); // the exit code is reported on its own
   }
 
   /**

@@ -170,17 +170,17 @@ jobs:
           // Config-file aliases (alias -> canonical key). `delta` matches the input name.
           const aliases = { delta: "allowDeltaDeploys" };
           for (const [alias, key] of Object.entries(aliases)) {
-            if (cfg[alias] === undefined) continue;
-            if (cfg[key] !== undefined) console.log("::warning::" + cfgPath + " sets both '" + alias + "' and '" + key + "'; using '" + key + "'.");
+            if (cfg[alias] == null) continue;
+            if (cfg[key] != null) console.log("::warning::" + cfgPath + " sets both '" + alias + "' and '" + key + "'; using '" + key + "'.");
             else cfg[key] = cfg[alias];
           }
           // Every key either workflow reads from the shared config file. Identical in
           // sf-validate.yml and sf-deploy.yml (a unit test checks); keys missing from
           // this workflow's defaults belong to the other one.
           const allKeys = ["sourceDir", "allowDeltaDeploys", "allowDestructiveChanges", "testLevel", "tests", "wait", "minCoverage", "rollbackStrategy", "ruleDeploy", "omnistudioStandardRuntimeFirst"];
-          const otherWorkflowKeys = allKeys.filter((k) => !(k in defaults));
+          const otherWorkflowKeys = allKeys.filter((k) => !Object.hasOwn(defaults, k));
           for (const k of Object.keys(cfg)) {
-            if (k === "$comment" || k in defaults || k in aliases) continue;
+            if (k === "$comment" || Object.hasOwn(defaults, k) || Object.hasOwn(aliases, k)) continue;
             if (otherWorkflowKeys.includes(k)) { console.log("Config key '" + k + "' applies only to sf-deploy.yml — ignored here."); continue; }
             console.log("::warning::Unknown key '" + k + "' in " + cfgPath + " — ignored. Known keys: " + allKeys.join(", ") + ".");
           }
@@ -197,7 +197,7 @@ jobs:
           const pick = (k) => {
             const i = inputs[k];
             if (i !== undefined && i !== "") return i;
-            if (cfg[k] !== undefined && String(cfg[k]) !== "") return String(cfg[k]);
+            if (cfg[k] != null && String(cfg[k]) !== "") return String(cfg[k]); // null = unset
             return defaults[k];
           };
           const map = {
@@ -293,6 +293,8 @@ jobs:
           trap 'rm -f "$authfile"' EXIT
           printf '%s' "$SFDX_AUTH_URL" > "$authfile"
           sf org login sfdx-url --sfdx-url-file "$authfile" --alias target-org --set-default
+          # Tells the final logout step this job owns the target-org login.
+          echo "CAIRNCI_LOGGED_IN=true" >> "$GITHUB_ENV"
 
       - name: Prepare sources (delta or full branch)
         id: delta
@@ -653,15 +655,16 @@ jobs:
       # persistent self-hosted runner the login above would otherwise leave
       # live org auth in the runner user's ~/.sf and ~/.sfdx after the job.
       # Harmless on GitHub-hosted runners, whose machine is discarded.
+      # Only when this job logged in, so a job that failed earlier never logs
+      # out another job's session.
       - name: Log out of target org
-        if: always()
+        if: always() && env.CAIRNCI_LOGGED_IN == 'true'
         shell: bash
         run: |
-          if command -v sf >/dev/null 2>&1; then
-            if out="$(sf org logout --target-org target-org --no-prompt 2>&1)"; then
-              echo "Logged out of target-org."
-            else
-              # Expected when the job failed before login; otherwise worth reading.
-              echo "Did not log out of target-org: $(printf '%s' "$out" | tail -n 1)"
-            fi
+          if out="$(sf org logout --target-org target-org --no-prompt 2>&1)"; then
+            echo "Logged out of target-org."
+          else
+            echo "::warning::Could not log out of target-org: $(printf '%s' "$out" | tail -n 1)"
           fi
+          # Login set target-org as the global default; don't leave it dangling.
+          sf config unset target-org --global >/dev/null 2>&1 || true
