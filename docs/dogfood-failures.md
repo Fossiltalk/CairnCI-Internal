@@ -97,6 +97,8 @@ The deploy side has no scratch path either: `sf-deploy.yml` only authenticates w
 before the org expires (30 days max). That is an operating burden, not a configuration
 CairnCI offers. Consumer falls back to a persistent target org; no workaround attempted.
 
+**Status (2026-12-10): decision: bring it back (validate only).** Implemented on branch `dogfood/pr-e-scratch-validate` (PR E, stacked on PR D, not yet opened). `sf-validate.yml` takes `org-mode` (`auth-url`|`scratch`) and `scratch-def-file` plus the optional declared secret `DEVHUB_SFDX_AUTH_URL`. Scratch mode checks the Dev Hub URL and definition file in pre-flight, creates a 1-day scratch org, and forces full-branch with no destructive changes or rule split. It deletes the org and logs out of the Dev Hub in guarded `always()` steps. It uploads no quick-deploy artifact, and `sf-deploy.yml` refuses `orgMode: scratch`. Docs §5c/§7 and the example are rewritten. Unit-tested without an org; **not yet run against a real Dev Hub.** Deploying to scratch orgs is out of scope.
+
 ---
 
 ## F2 — `examples/config.json` ships a key the resolver never reads (severity: medium)
