@@ -85,10 +85,14 @@ for (const wf of WORKFLOWS) {
     assert.match(yaml, /cache-toolchain:\n(?:\s+.*\n)*?\s+type: boolean\n\s+default: true/);
   });
 
-  test(`${wf}: the job logs out of its own org login as its last step`, () => {
+  test(`${wf}: the job logs out of its own org login after every extension phase`, () => {
     const yaml = readWorkflow(wf);
     const names = [...yaml.matchAll(/^      - name: (.*)$/gm)].map((m) => m[1]);
-    assert.equal(names.at(-1), "Log out of target org");
+    const logout = names.indexOf("Log out of target org");
+    assert.ok(logout > Math.max(...names.map((n, i) => (n.startsWith("Extensions") ? i : -1))),
+      "logout must come after every extension phase");
+    assert.ok(names.slice(logout + 1).every((n) => /scratch org|Dev Hub/.test(n)),
+      "only scratch-org cleanup may follow the logout");
     assert.match(stepLines("Log out of target org", wf).join("\n"), /if: always\(\) && env\.CAIRNCI_LOGGED_IN == 'true'/);
     assert.match(stepRun("Authenticate to target org", wf), /CAIRNCI_LOGGED_IN=true" >> "\$GITHUB_ENV"/);
   });
