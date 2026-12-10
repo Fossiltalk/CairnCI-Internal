@@ -116,11 +116,15 @@ jobs:
     name: Deploy
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     environment: ${{ inputs.environment }}
-    # Needed only when rollback-strategy is enabled (push a revert / open a PR).
-    # Permissions are still capped by the caller repo's workflow settings.
+    # contents/pull-requests: write only matter when rollback-strategy is enabled
+    # (push a revert / open a PR). actions: read lets quick deploy list the PR's
+    # validation artifacts on private repositories. A reusable workflow can't
+    # exceed what the caller job grants: a caller with an explicit `permissions:`
+    # block must grant all three (see examples/caller-deploy.yml).
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     steps:
       - name: Checkout (full history for delta)
         uses: actions/checkout@v7
@@ -607,15 +611,14 @@ jobs:
           # from a scratch directory outside the workspace.
           scratch="$(mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
-          # A failed listing falls back to a full deploy, but says why: on a
-          # private repo the job token needs `actions: read` to list artifacts,
-          # and this job does not request it (see the known limitation in the
-          # changelog), so the API answers 403.
+          # A failed listing falls back to a full deploy, but says why. A 403 means
+          # the token lacks `actions: read` (needed on private repositories): this
+          # job requests it, so the caller or repository settings withheld it.
           if ! gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
             --jq ".artifacts[] | select((.name|startswith(\"sf-validation-\")) and (.expired==false) and (.workflow_run.repository_id==${REPO_ID}) and (.workflow_run.head_repository_id==${REPO_ID})) | \"\(.created_at) \(.id)\"" \
             > "$scratch/list" 2> "$scratch/list.err"; then
             if grep -Eqi 'HTTP 403|Resource not accessible by integration' "$scratch/list.err"; then
-              echo "::notice::Quick deploy skipped: the job token may not list this repository's artifacts (HTTP 403). Private repositories need 'actions: read', which this workflow does not request yet. Running a full deploy."
+              echo "::notice::Quick deploy skipped: the job token may not list this repository's artifacts (HTTP 403). Private repositories need 'actions: read': grant it in the caller job's permissions block (see docs/consumer-setup.md section 5). Running a full deploy."
             else
               echo "::notice::Quick deploy skipped: listing artifacts failed ($(head -c 300 "$scratch/list.err" | tr '\n' ' ')). Running a full deploy."
             fi
