@@ -5,9 +5,9 @@
 # holding that org's SFDX_AUTH_URL secret).
 #
 # It prefers a quick deploy that reuses the validation produced for the merged
-# pull request (fast, no re-run of Apex tests). It only reuses a validation
-# whose validated commit is an ancestor of the commit being deployed, so the
-# exact same changes are deployed. Otherwise it falls back to a full deploy.
+# pull request (fast, no re-run of Apex tests). It only reuses a validation of
+# exactly this change: the same source tree, against the same delta-base tree,
+# in the same delta/destructive mode. Otherwise it falls back to a full deploy.
 #
 # See docs/consumer-setup.md and examples/caller-deploy.yml.
 name: Salesforce Deploy (reusable)
@@ -39,6 +39,11 @@ on:
         required: false
         type: string
         default: "6.31.0"
+      cache-toolchain:
+        description: "Cache the installed Salesforce CLI and sfdx-git-delta (~/.npm-global, ~/.local/share/sf) in the repository's Actions cache, keyed by OS, architecture and toolchain versions. Org auth (~/.sf, ~/.sfdx) is never cached. Set false on persistent self-hosted runners, where the toolchain is already installed and the cache only costs upload time and cache quota. Default: true."
+        required: false
+        type: boolean
+        default: true
       config-file:
         description: "Path to an optional JSON config file in the consumer repo."
         required: false
@@ -105,11 +110,6 @@ on:
       SFDX_AUTH_URL:
         description: "SFDX auth URL (force://...) of the target org. Map it explicitly under the caller job's `secrets:` key when your repo is owned by a different account or organization than CairnCI-Public; `secrets: inherit` only crosses into reusable workflows of the same organization or enterprise. Same-owner callers may keep `secrets: inherit`. When the job is bound to a GitHub Environment (`environment` input) that holds a secret of this name, the environment secret takes precedence."
         required: false
-# SFDX_AUTH_URL is declared optional above so callers owned by another account or
-# organization can pass it explicitly (`secrets: inherit` does not cross owners).
-# Environment-scoped auth still works: when this job is bound to the GitHub
-# Environment named by `inputs.environment` and that environment holds an
-# SFDX_AUTH_URL secret, GitHub gives it precedence over the value passed in.
 
 jobs:
   deploy:
@@ -122,7 +122,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Checkout (full history for delta + ancestry check)
+      - name: Checkout (full history for delta)
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -136,6 +136,17 @@ jobs:
             echo "::error::SFDX_AUTH_URL secret is empty or not set. If your repo is owned by a different account or organization than CairnCI-Public, \`secrets: inherit\` passes nothing: map SFDX_AUTH_URL explicitly under the caller job's \`secrets:\` key instead (see docs/consumer-setup.md)." >&2
             exit 1
           fi
+          # A real auth URL starts with force://. Anything else (for example the
+          # "[REDACTED] Use 'sf org auth show-sfdx-auth-url' to view" placeholder
+          # that `sf org display --verbose` prints since CLI 2.136.8) would only
+          # fail later, at login, with a less useful message. Never echo the value.
+          case "$SFDX_AUTH_URL" in
+            force://*) ;;
+            *)
+              echo "::error::SFDX_AUTH_URL is set but is not an SFDX auth URL (it must start with force://). \`sf org display --verbose\` no longer shows the URL; get it with \`sf org auth show-sfdx-auth-url --target-org <alias> --json | jq -r .result.sfdxAuthUrl | gh secret set SFDX_AUTH_URL\` (add \`--env <name>\` for an Environment secret). See docs/consumer-setup.md section 2." >&2
+              exit 1
+              ;;
+          esac
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -163,10 +174,31 @@ jobs:
           if (cfgPath && fs.existsSync(cfgPath)) {
             try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); console.log("Loaded config from " + cfgPath); }
             catch (e) { console.log("::warning::Could not parse " + cfgPath + ": " + e.message); }
+            if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) {
+              console.log("::warning::" + cfgPath + " is not a JSON object — ignoring it.");
+              cfg = {};
+            }
           } else {
             console.log("No config file at '" + cfgPath + "' — using inputs/defaults.");
           }
           const defaults = { sourceDir: "force-app", allowDeltaDeploys: "true", allowDestructiveChanges: "false", testLevel: "RunLocalTests", tests: "", wait: "60", rollbackStrategy: "none", ruleDeploy: "false", omnistudioStandardRuntimeFirst: "false" };
+          // Config-file aliases (alias -> canonical key). `delta` matches the input name.
+          const aliases = { delta: "allowDeltaDeploys" };
+          for (const [alias, key] of Object.entries(aliases)) {
+            if (cfg[alias] == null) continue;
+            if (cfg[key] != null) console.log("::warning::" + cfgPath + " sets both '" + alias + "' and '" + key + "'; using '" + key + "'.");
+            else cfg[key] = cfg[alias];
+          }
+          // Every key either workflow reads from the shared config file. Identical in
+          // sf-validate.yml and sf-deploy.yml (a unit test checks); keys missing from
+          // this workflow's defaults belong to the other one.
+          const allKeys = ["sourceDir", "allowDeltaDeploys", "allowDestructiveChanges", "testLevel", "tests", "wait", "minCoverage", "rollbackStrategy", "ruleDeploy", "omnistudioStandardRuntimeFirst"];
+          const otherWorkflowKeys = allKeys.filter((k) => !Object.hasOwn(defaults, k));
+          for (const k of Object.keys(cfg)) {
+            if (k === "$comment" || Object.hasOwn(defaults, k) || Object.hasOwn(aliases, k)) continue;
+            if (otherWorkflowKeys.includes(k)) { console.log("Config key '" + k + "' applies only to sf-validate.yml — ignored here."); continue; }
+            console.log("::warning::Unknown key '" + k + "' in " + cfgPath + " — ignored. Known keys: " + allKeys.join(", ") + ".");
+          }
           const inputs = {
             sourceDir: process.env.IN_SOURCE_DIR,
             allowDeltaDeploys: process.env.IN_DELTA, // workflow `delta` input overrides config
@@ -181,7 +213,7 @@ jobs:
           const pick = (k) => {
             const i = inputs[k];
             if (i !== undefined && i !== "") return i;
-            if (cfg[k] !== undefined && String(cfg[k]) !== "") return String(cfg[k]);
+            if (cfg[k] != null && String(cfg[k]) !== "") return String(cfg[k]); // null = unset
             return defaults[k];
           };
           const map = {
@@ -204,14 +236,21 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_ENV, out);
           EOF
 
+      # Never cache ~/.sf or ~/.sfdx: actions/cache saves in a post-job step,
+      # after the org login below, so either would upload live org auth to the
+      # repository's Actions cache. Only the installed CLI and its plugins are
+      # cached. Self-hosted runners that keep the toolchain installed can turn
+      # this off with `cache-toolchain: false`. The key says `sgdnone` when this
+      # run does not install sfdx-git-delta, so a cache saved without the plugin
+      # is never restored into a run that needs it.
       - name: Cache Salesforce toolchain
+        if: inputs.cache-toolchain
         uses: actions/cache@v6
         with:
           path: |
             ~/.npm-global
             ~/.local/share/sf
-            ~/.sf
-          key: sf-toolchain-${{ runner.os }}-node${{ inputs.node-version }}-cli${{ inputs.sf-cli-version }}-sgd${{ inputs.sgd-version }}
+          key: sf-toolchain-${{ runner.os }}-${{ runner.arch }}-node${{ inputs.node-version }}-cli${{ inputs.sf-cli-version }}-sgd${{ (env.EFFECTIVE_DELTA == 'true' || env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES == 'true') && inputs.sgd-version || 'none' }}
 
       - name: Install Salesforce CLI + sfdx-git-delta
         shell: bash
@@ -227,7 +266,11 @@ jobs:
           echo "$HOME/.npm-global/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.npm-global/bin:$PATH"
 
-          cliWanted="$(npm view "@salesforce/cli@${SF_CLI_VERSION}" version)"
+          # An exact version needs no registry lookup; dist-tags and ranges do.
+          exact() {
+            if [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "$2"; else npm view "$1@$2" version; fi
+          }
+          cliWanted="$(exact @salesforce/cli "$SF_CLI_VERSION")"
           cliInstalled="$(sf version 2>/dev/null | sed -n 's#.*@salesforce/cli/\([0-9][0-9.]*\).*#\1#p' | head -n1 || true)"
           if [ "$cliInstalled" = "$cliWanted" ]; then
             echo "sf CLI $cliInstalled already installed — skipping."
@@ -247,7 +290,7 @@ jobs:
             mkdir -p "$(dirname "$allow")"
             node -e 'const fs=require("fs");const p=process.argv[1];let a=[];try{a=JSON.parse(fs.readFileSync(p,"utf8"));if(!Array.isArray(a))a=[];}catch{}; if(!a.includes("sfdx-git-delta"))a.push("sfdx-git-delta"); fs.writeFileSync(p,JSON.stringify(a));' "$allow"
 
-            sgdWanted="$(npm view "sfdx-git-delta@${SGD_VERSION}" version)"
+            sgdWanted="$(exact sfdx-git-delta "$SGD_VERSION")"
             sgdInstalled="$(sf plugins 2>/dev/null | sed -n 's/.*sfdx-git-delta \([0-9][0-9.]*\).*/\1/p' | head -n1 || true)"
             if [ "$sgdInstalled" = "$sgdWanted" ]; then
               echo "sfdx-git-delta $sgdInstalled already installed — skipping."
@@ -267,6 +310,8 @@ jobs:
           trap 'rm -f "$authfile"' EXIT
           printf '%s' "$SFDX_AUTH_URL" > "$authfile"
           sf org login sfdx-url --sfdx-url-file "$authfile" --alias target-org --set-default
+          # Tells the final logout step this job owns the target-org login.
+          echo "CAIRNCI_LOGGED_IN=true" >> "$GITHUB_ENV"
 
       - name: Prepare sources (delta or full branch)
         id: delta
@@ -533,6 +578,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO_ID: ${{ github.repository_id }}
           DELTA_FROM: ${{ steps.delta.outputs.from }}
           DELTA: ${{ env.EFFECTIVE_DELTA }}
           ALLOW_DESTRUCTIVE: ${{ env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES }}
@@ -549,21 +595,33 @@ jobs:
           # Anything else (a stale base, another PR, a later commit) -> full deploy.
           headTree="$(git rev-parse 'HEAD^{tree}')"
           baseTree="$(git rev-parse "${DELTA_FROM}^{tree}")"
-          repoId="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .id 2>/dev/null || true)"
-          if ! [[ "$repoId" =~ ^[0-9]+$ ]]; then
+          if ! [[ "$REPO_ID" =~ ^[0-9]+$ ]]; then
             echo "::notice::Could not read repository id — will run a full deploy."
             echo "job-id=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Only artifacts uploaded by runs of THIS repository's own branches: never
           # from fork PRs, whose workflows the fork author controls. Newest first.
-          ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
-            --jq ".artifacts[] | select((.name|startswith(\"sf-validation-\")) and (.expired==false) and (.workflow_run.repository_id==${repoId}) and (.workflow_run.head_repository_id==${repoId})) | \"\(.created_at) \(.id)\"" 2>/dev/null \
-            | sort -r | awk '{print $2}' || true)"
           # Never unpack an artifact into the checkout: read only validation.json,
           # from a scratch directory outside the workspace.
           scratch="$(mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
+          # A failed listing falls back to a full deploy, but says why: on a
+          # private repo the job token needs `actions: read` to list artifacts,
+          # and this job does not request it (see the known limitation in the
+          # changelog), so the API answers 403.
+          if ! gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select((.name|startswith(\"sf-validation-\")) and (.expired==false) and (.workflow_run.repository_id==${REPO_ID}) and (.workflow_run.head_repository_id==${REPO_ID})) | \"\(.created_at) \(.id)\"" \
+            > "$scratch/list" 2> "$scratch/list.err"; then
+            if grep -Eqi 'HTTP 403|Resource not accessible by integration' "$scratch/list.err"; then
+              echo "::notice::Quick deploy skipped: the job token may not list this repository's artifacts (HTTP 403). Private repositories need 'actions: read', which this workflow does not request yet. Running a full deploy."
+            else
+              echo "::notice::Quick deploy skipped: listing artifacts failed ($(head -c 300 "$scratch/list.err" | tr '\n' ' ')). Running a full deploy."
+            fi
+            echo "job-id=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ids="$(sort -r "$scratch/list" | awk '{print $2}')"
           for id in $ids; do
             gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "$scratch/a.zip" 2>/dev/null || continue
             unzip -p "$scratch/a.zip" validation.json > "$scratch/v.json" 2>/dev/null || continue
@@ -645,11 +703,10 @@ jobs:
             _use_delta_pkg_dir
             args=(project deploy start --manifest changed-sources/main-pkg.xml \
               --test-level "$TEST_LEVEL" --wait "$WAIT")
-          # Destructive changes ride along with the split paths too; previously the
-          # rules/OmniStudio branch silently dropped them.
-          if [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && grep -q "<types>" changed-sources/destructiveChanges/destructiveChanges.xml 2>/dev/null; then
-            args+=(--post-destructive-changes changed-sources/destructiveChanges/destructiveChanges.xml)
-          fi
+            # Destructive changes ride along with the rule/OmniStudio split path.
+            if [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && grep -q "<types>" changed-sources/destructiveChanges/destructiveChanges.xml 2>/dev/null; then
+              args+=(--post-destructive-changes changed-sources/destructiveChanges/destructiveChanges.xml)
+            fi
           elif [ "${ALLOW_DESTRUCTIVE:-}" = "true" ] && [ -f changed-sources/destructiveChanges/destructiveChanges.xml ]; then
             if [ "${DELTA:-}" = "true" ]; then
               # Delta mode: package.xml is already scoped to changed metadata
@@ -693,9 +750,6 @@ jobs:
           echo "Running: sf ${args[*]}"
           sf "${args[@]}"
 
-      # Post-deploy extension phases. post-deploy-failure runs BEFORE the git
-      # rollback below so notification/analysis extensions always see the
-      # failed state; the rollback step still runs afterwards.
       # The rule and OmniStudio split paths commit to the org in separate deploys,
       # so a later failure leaves the org PARTLY changed — Salesforce only rolls
       # back the deploy that failed. Say exactly what was left behind, loudly.
@@ -728,6 +782,9 @@ jobs:
           [ "$RULES_DEACTIVATED" != "true" ] || echo "::error::Matching/duplicate rules were left INACTIVE in the org after a failed deploy. See the job summary for the list."
           [ "$OMNI_DEPLOYED" != "true" ] || echo "::error::OmniStudio metadata was deployed before the rest of the change failed; it stays live in the org. See the job summary."
 
+      # Post-deploy extension phases. post-deploy-failure runs BEFORE the git
+      # rollback below so notification/analysis extensions always see the
+      # failed state; the rollback step still runs afterwards.
       - name: Extensions — post-deploy-success
         if: success()
         uses: Fossiltalk/CairnCI-Public/.github/actions/extension-caller@v1
@@ -813,3 +870,21 @@ jobs:
               echo "Unknown rollback-strategy '${STRATEGY}' — skipping rollback."
               ;;
           esac
+
+      # Last step, after every extension phase that may still use the org: on a
+      # persistent self-hosted runner the login above would otherwise leave
+      # live org auth in the runner user's ~/.sf and ~/.sfdx after the job.
+      # Harmless on GitHub-hosted runners, whose machine is discarded.
+      # Only when this job logged in, so a job that failed earlier never logs
+      # out another job's session.
+      - name: Log out of target org
+        if: always() && env.CAIRNCI_LOGGED_IN == 'true'
+        shell: bash
+        run: |
+          if out="$(sf org logout --target-org target-org --no-prompt 2>&1)"; then
+            echo "Logged out of target-org."
+          else
+            echo "::warning::Could not log out of target-org: $(printf '%s' "$out" | tail -n 1)"
+          fi
+          # Login set target-org as the global default; don't leave it dangling.
+          sf config unset target-org --global >/dev/null 2>&1 || true
