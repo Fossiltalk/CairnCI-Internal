@@ -118,6 +118,8 @@ anyway, with no warning**. Benign in the example only because the default is alr
 This is a config-surface defect in the one artifact a consumer is told to copy. Fix the
 example to `allowDeltaDeploys`, or add the alias, or warn on unrecognized keys.
 
+**Status (2026-12-10): fixed on branch `dogfood/pr-b-config-docs` (PR B, not yet opened).** The resolver in both workflows accepts `delta` as an alias for `allowDeltaDeploys` (`allowDeltaDeploys` wins, with a warning, if both are set) and warns on unknown keys; `examples/config.json` uses `allowDeltaDeploys`. Unit-tested in `tests/unit/sf-config-resolver.test.mjs`.
+
 ---
 
 ## F3 — config-file key list in the docs is incomplete (severity: low)
@@ -127,6 +129,8 @@ example to `allowDeltaDeploys`, or add the alias, or warn on unrecognized keys.
 `allowDestructiveChanges`, `minCoverage`, and `ruleDeploy`. A consumer reading the docs
 would not know four of the nine knobs exist — pushing them toward caller inputs for
 settings that belong in version-controlled config.
+
+**Status (2026-12-10): fixed on branch `dogfood/pr-b-config-docs` (PR B, not yet opened).** `consumer-setup.md` §6 lists every config key with its input, default and the workflow that reads it; `tests/unit/sf-docs-defaults.test.mjs` fails CI if that table and the resolvers' `defaults` drift.
 
 ---
 
@@ -139,6 +143,8 @@ settings that belong in version-controlled config.
 repo: `SalesforceGameCenter/.github/workflows/caller-validate.yml:18` repeats all three
 wrong values as guidance comments.
 
+**Status (2026-12-10): fixed on branch `dogfood/pr-b-config-docs` (PR B, not yet opened).** §7 shows `22` / `2.142.7` / `6.31.0`; `bump-sf-toolchain.yml` now rewrites those docs rows with the workflow defaults, and a unit test checks they match. `examples/caller-validate.yml` no longer suggests Node 20 / old versions.
+
 ---
 
 ## F5 — docs name the wrong repository (severity: low)
@@ -146,6 +152,8 @@ wrong values as guidance comments.
 `docs/consumer-setup.md:65,80,113,122` reference `Fossiltalk/CairnCI/...`; the repo is
 `Fossiltalk/CairnCI-Public`. This already caused a real consumer-side break and fix
 commit (`e3b3ccd` "Fix Validate Caller Reference" in SalesforceGameCenter).
+
+**Status (2026-12-10): fixed on branch `dogfood/pr-b-config-docs` (PR B, not yet opened).** No `Fossiltalk/CairnCI[/@]` references remain in `docs/`, `examples/` or `README.md`; Path B vendors from `CairnCI-Public@v1.4.0`, including `extension-caller`, and rewrites the workflows to call the local copy.
 
 ---
 
@@ -227,6 +235,8 @@ personal accounts). Configuration handles it — omit `environment:` and use a r
 `SFDX_AUTH_URL`, which `sf-deploy.yml:18-22` supports with a default of `""` — but the docs
 should say so, since the example is the first thing a Free-plan private consumer copies.
 
+**Status (2026-12-10): fixed on branch `dogfood/pr-b-config-docs` (PR B, not yet opened).** `examples/caller-deploy.yml` now says, in the header and at `environment:`, that private repos on GitHub Free have no Environments: remove the line and use a repository secret.
+
 ---
 
 ## F12 — documented way to get the auth URL no longer works (severity: medium, onboarding)
@@ -276,3 +286,5 @@ per the `sf-deploy.yml` comment). This needs design work, not just a one-line ch
 Fossiltalk/CairnCI-Internal#13 — optional declared secret plus explicit mapping in docs.
 Verified cross-owner from Game Center (run 48079432707: auth succeeded). Awaiting
 merge and a core release (proposed v1.3.1).
+
+**Status (2026-12-10): shipped in v1.3.1** (PR Fossiltalk/CairnCI-Internal#13, merged): `SFDX_AUTH_URL` is an optional `workflow_call` secret in both workflows, and the docs and examples map it explicitly. Closed.
