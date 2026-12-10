@@ -1,5 +1,6 @@
 # Checks npm for newer @salesforce/cli and sfdx-git-delta versions and opens a
-# single PR bumping the default: values in sf-validate.yml and sf-deploy.yml.
+# single PR bumping the default: values in sf-validate.yml and sf-deploy.yml,
+# and the matching rows of the defaults table in docs/consumer-setup.md.
 # Uses dist-tags.stable for sfdx-git-delta (not latest) to track the stable channel.
 #
 # GATED, NOT SCHEDULED: this no longer runs on its own cron. The SF CLI
@@ -89,6 +90,8 @@ jobs:
           set -euo pipefail
           python3 <<'PY'
           import os
+          import re
+          import sys
 
           def bump(path, input_name, new_val):
               lines = open(path).readlines()
@@ -106,11 +109,23 @@ jobs:
                           in_block = False
               open(path, 'w').writelines(lines)
 
+          def bump_docs(path, input_name, new_val):
+              # The defaults table row: | `sf-cli-version` | `2.142.7` | ... |
+              # tests/unit/sf-docs-defaults.test.mjs fails CI if this drifts.
+              text = open(path).read()
+              pattern = r'(\| `' + re.escape(input_name) + r'` *\| `)[^`]*(`)'
+              text, n = re.subn(pattern, lambda m: m.group(1) + new_val + m.group(2), text)
+              if n != 1:
+                  sys.exit(f'::error::expected one {input_name} row in {path}, found {n}')
+              open(path, 'w').write(text)
+
           cli = os.environ['LATEST_CLI']
           sgd = os.environ['LATEST_SGD']
           for f in ['.github/workflows/sf-validate.yml', '.github/workflows/sf-deploy.yml']:
               bump(f, 'sf-cli-version', cli)
               bump(f, 'sgd-version', sgd)
+          bump_docs('docs/consumer-setup.md', 'sf-cli-version', cli)
+          bump_docs('docs/consumer-setup.md', 'sgd-version', sgd)
           PY
 
       - name: Commit, push, and open PR
@@ -131,7 +146,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -b "${branch}"
-          git add .github/workflows/sf-validate.yml .github/workflows/sf-deploy.yml
+          git add .github/workflows/sf-validate.yml .github/workflows/sf-deploy.yml docs/consumer-setup.md
           git commit -m "chore: bump SF toolchain defaults
 
           @salesforce/cli: ${CURRENT_CLI} -> ${LATEST_CLI}

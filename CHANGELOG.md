@@ -5,6 +5,32 @@ All notable changes to CairnCI are documented here. This project adheres to
 workflows by major tag (e.g. `@v1`); see
 [docs/consumer-setup.md](docs/consumer-setup.md).
 
+## [Unreleased]
+
+### Changed
+
+- **Config file: `delta` is accepted as an alias for `allowDeltaDeploys`.**
+  `examples/config.json` shipped `"delta"`, which the resolver never read, so
+  `{"delta": false}` silently kept delta mode. If both keys are set,
+  `allowDeltaDeploys` wins, with a warning.
+- **Config file: unknown keys warn.** Any key other than the documented ones
+  (and `$comment`) is reported with a `::warning::` instead of being ignored
+  silently; a key of the other workflow is noted, not warned about. A config
+  file that is not a JSON object is ignored with a warning.
+- The toolchain bump workflow now also updates the defaults table in
+  `docs/consumer-setup.md`, and a unit test fails CI if the two drift.
+
+### Fixed
+
+- **Docs: config keys, defaults and repository names.** §6 lists every config
+  key with its input, default and the workflow that reads it; the §7 defaults
+  for `node-version`, `sf-cli-version` and `sgd-version` match the workflows
+  (`22`, `2.142.7`, `6.31.0`); every reference points at
+  `Fossiltalk/CairnCI-Public`, and Path B vendors from it, including the
+  extension caller. `examples/config.json` uses `allowDeltaDeploys` and lists
+  every key; `examples/caller-deploy.yml` explains what to do on GitHub Free,
+  and `examples/caller-validate.yml` no longer suggests a Node 20 toolchain.
+
 ## [v1.4.0] - 2026-12-08
 
 ### Security

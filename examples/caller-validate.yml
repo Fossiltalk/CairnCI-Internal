@@ -24,10 +24,10 @@ jobs:
       # All inputs are optional; defaults shown for reference.
       source-dir: force-app
       test-level: RunLocalTests # NoTestRun | RunSpecifiedTests | RunLocalTests | RunAllTestsInOrg
-      # Pin the toolchain if you need reproducibility:
-      # node-version: "20"
-      # sf-cli-version: "2.68.6"
-      # sgd-version: "4.21.3"
+      # The toolchain is already pinned: node-version, sf-cli-version and
+      # sgd-version default to the versions this CairnCI release was tested with
+      # (see the `default:` values in sf-validate.yml). Override only if needed:
+      # sf-cli-version: "<exact @salesforce/cli version>" # Node >= 22.10 required
       # Use your own runners:
       # runs-on: '["self-hosted","linux"]'
     # Required: hands the reusable workflow your SFDX_AUTH_URL secret. Map it
