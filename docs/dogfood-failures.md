@@ -162,6 +162,8 @@ consumer who does not want org credentials in the Actions cache has no config-on
 remedy. Also note the cache key uses `runner.os` (`Linux` for both x64 and arm64), so a
 mixed-architecture self-hosted pool shares one entry.
 
+**Status (2026-12-10): fixed on branch `dogfood/pr-a-security-hygiene` (PR A, not yet opened).** Both workflows cache only `~/.npm-global` and `~/.local/share/sf` (never `~/.sf`/`~/.sfdx`), the key includes `runner.arch`, and a final `if: always()` step logs out of the org so no auth outlives the job on persistent runners. Unreleased CHANGELOG "Security".
+
 ---
 
 ## F7 — no config surface to disable the toolchain cache on self-hosted runners
@@ -170,6 +172,8 @@ Related to F6. On a persistent self-hosted runner the cache is redundant (the to
 is already installed and the workflow's own version check skips reinstalling), but it
 cannot be turned off through inputs or `.cairnci/config.json`. Minor cost, but it is
 another case where a legitimate consumer design is inexpressible in configuration.
+
+**Status (2026-12-10): fixed on branch `dogfood/pr-a-security-hygiene` (PR A, not yet opened).** New boolean input `cache-toolchain` (default `true`) on both workflows gates the cache step; documented in `consumer-setup.md` §7 and §8.
 
 ---
 
@@ -188,6 +192,8 @@ affected, which is presumably why this went unnoticed.
 
 **No config remedy.** A caller cannot grant a callee job a scope that the callee's own
 `permissions:` block omits. Only adding `actions: read` to `sf-deploy.yml` fixes it.
+
+**Status (2026-12-10): partly addressed on branch `dogfood/pr-a-security-hygiene` (PR A, not yet opened).** The artifact listing no longer swallows errors: a 403 emits a `::notice::` naming the missing `actions: read`, and other failures are reported too (still falling back to a full deploy). Adding `actions: read` to the deploy job awaits the maintainer's decision (caller-visible permission change: minor with migration note, or next major).
 
 ---
 
@@ -217,6 +223,8 @@ the deploy caller (full-branch deploys) — but it costs the delta feature, and 
 docs warns that delta deploys are only safe if every push deploys successfully. Fix idea:
 base the delta on the SHA of the last successful deploy (e.g. a tag or a stored marker).
 
+**Status (2026-12-10): docs warning on branch `dogfood/pr-a-security-hygiene` (PR A, not yet opened).** `consumer-setup.md` §5d now warns that delta deploys are safe only if every push deploys successfully, with `delta: false` as the workaround. The last-successful-deploy base (design in the handoff) awaits the maintainer's decision.
+
 ---
 
 ## F11 — docs recommend `environment: ${{ github.ref_name }}` without the plan caveat (severity: low)
@@ -243,6 +251,8 @@ Fix: document `sf org auth show-sfdx-auth-url --target-org <alias> --json | jq -
 .result.sfdxAuthUrl | gh secret set SFDX_AUTH_URL`. Consider also having pre-flight check
 the `force://` prefix, so a placeholder value fails with a clear message instead of later
 at login.
+
+**Status (2026-12-10): fixed on branch `dogfood/pr-a-security-hygiene` (PR A, not yet opened).** §2 now uses `sf org auth show-sfdx-auth-url --json | jq -r .result.sfdxAuthUrl | gh secret set SFDX_AUTH_URL` (CLI 2.136.8+, which the pinned 2.142.7 meets; `--env` for Environments). Pre-flight in both workflows fails with a clear `::error::` when the secret does not start with `force://`, without echoing it (unit-tested with the `[REDACTED]` placeholder).
 
 ---
 
