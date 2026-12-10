@@ -164,10 +164,28 @@ jobs:
           if (cfgPath && fs.existsSync(cfgPath)) {
             try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); console.log("Loaded config from " + cfgPath); }
             catch (e) { console.log("::warning::Could not parse " + cfgPath + ": " + e.message); }
+            if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) {
+              console.log("::warning::" + cfgPath + " is not a JSON object — ignoring it.");
+              cfg = {};
+            }
           } else {
             console.log("No config file at '" + cfgPath + "' — using inputs/defaults.");
           }
           const defaults = { sourceDir: "force-app", allowDeltaDeploys: "true", allowDestructiveChanges: "false", testLevel: "RunLocalTests", tests: "", wait: "60", minCoverage: "75", rollbackStrategy: "none", ruleDeploy: "false" };
+          // Config-file aliases (alias -> canonical key). `delta` matches the input name.
+          const aliases = { delta: "allowDeltaDeploys" };
+          for (const [alias, key] of Object.entries(aliases)) {
+            if (cfg[alias] === undefined) continue;
+            if (cfg[key] !== undefined) console.log("::warning::" + cfgPath + " sets both '" + alias + "' and '" + key + "'; using '" + key + "'.");
+            else cfg[key] = cfg[alias];
+          }
+          // The config file is shared with sf-deploy.yml: its keys are valid here but unused.
+          const otherWorkflowKeys = ["omnistudioStandardRuntimeFirst"];
+          for (const k of Object.keys(cfg)) {
+            if (k === "$comment" || k in defaults || k in aliases) continue;
+            if (otherWorkflowKeys.includes(k)) { console.log("Config key '" + k + "' applies only to sf-deploy.yml — ignored here."); continue; }
+            console.log("::warning::Unknown key '" + k + "' in " + cfgPath + " — ignored. Known keys: " + Object.keys(defaults).concat(otherWorkflowKeys).join(", ") + ".");
+          }
           const inputs = {
             sourceDir: process.env.IN_SOURCE_DIR,
             allowDeltaDeploys: process.env.IN_DELTA, // workflow `delta` input overrides config
