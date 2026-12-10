@@ -190,9 +190,35 @@ reviewed and pinned (no external action references at run time).
   the same delta/destructive mode, and was produced by a run of this
   repository itself (never a fork PR). That holds for a merge, squash or rebase
   of an up-to-date PR. Otherwise — the base moved after validation, several PRs
-  landed in one push, the validation expired (~10 days), or the repo is private
-  without `actions: read` (see the known limitation in the changelog) — it falls
-  back to a full deploy. It never deploys a validation of different content.
+  landed in one push, the validation expired (~10 days), or the token could
+  not list artifacts — it falls back to a full deploy. It never deploys a
+  validation of different content.
+
+> **Deploy permissions.** The deploy job requests `contents: write`,
+> `pull-requests: write` (rollback, §5a) and `actions: read` (listing the PR's
+> validation artifacts, which private repositories require). A reusable
+> workflow gets no more than its caller job grants, so **if your deploy caller
+> sets a `permissions:` block, it must list all three** — otherwise GitHub
+> rejects the run before it starts, with an error like *"The nested job
+> 'deploy' is requesting 'actions: read', but is only allowed 'actions:
+> none'"*. With no block, the job gets your repository's default token
+> permissions: the permissive (read and write) default covers all three; the
+> restricted default does not, so set the block:
+>
+> ```yaml
+> jobs:
+>   deploy:
+>     uses: Fossiltalk/CairnCI-Public/.github/workflows/sf-deploy.yml@v1
+>     permissions:
+>       contents: write
+>       pull-requests: write
+>       actions: read
+>     secrets:
+>       SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
+> ```
+>
+> If the token still can't list artifacts, the run logs a `::notice::` naming
+> `actions: read` and runs a full deploy instead.
 
 ### 5a. Roll back the merge if a deploy fails (optional)
 
@@ -222,8 +248,8 @@ deploy job still reports failure so the problem stays visible.
 **Permissions:** rollback needs the workflow token to have `contents: write`
 (and `pull-requests: write` for `revert-pr`). Ensure your repo's
 **Settings → Actions → General → Workflow permissions** is set to *Read and
-write*, or grant it in your caller workflow — the reusable workflow can't exceed
-what your repo allows.
+write*, or grant it in your caller workflow (with `actions: read`, see §5) — the
+reusable workflow can't exceed what your repo allows.
 
 ### 5b. Matching and duplicate rule deployments (optional)
 
