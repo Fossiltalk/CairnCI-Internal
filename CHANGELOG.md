@@ -5,6 +5,19 @@ All notable changes to CairnCI are documented here. This project adheres to
 workflows by major tag (e.g. `@v1`); see
 [docs/consumer-setup.md](docs/consumer-setup.md).
 
+## [Unreleased]
+
+### Fixed
+
+- **Pinning a release did not pin its extension caller.** The reusable
+  workflows called `extension-caller@v1`, so `sf-*.yml@vX.Y.Z` ran whatever
+  `v1` pointed at. `publish-tag.yml` now rewrites every
+  `Fossiltalk/CairnCI-Public/.github/actions/*@v1` reference in the published
+  workflow and action files to the exact release tag, and refuses the release
+  if any self-reference is left unpinned. The floating `v1` copy then calls the
+  same exact tag. `examples/` and `docs/` keep `@v1`: there the consumer picks
+  the pin.
+
 ## [v1.4.0] - 2026-12-08
 
 ### Security

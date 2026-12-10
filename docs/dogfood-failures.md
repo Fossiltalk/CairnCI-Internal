@@ -200,6 +200,8 @@ at `sf-deploy.yml:328` has no `if:`, so it runs on every deploy. Today `v1` and 
 both resolve to `52f197ab`; they diverge the moment `v1` moves. No input or config key
 overrides the ref, so a reproducible pin is not expressible by configuration.
 
+**Status (2026-12-10): fixed on branch `dogfood/pr-c-release-pin` (PR C, not yet opened).** Option (a), release-time rewrite: `publish-tag.yml` runs `.github/scripts/pin-self-references.mjs`, which rewrites every `Fossiltalk/CairnCI-Public/.github/actions/*@v1` in the published YAML under `.github/` to the exact tag and fails the release if any self-reference points elsewhere. Internal keeps `@v1` for development; `examples/` and `docs/` are untouched. Unit tests include a dry run over the real published files. Not yet exercised by a real tag.
+
 ---
 
 ## F10 — deploy delta is based on `github.event.before`, so failed or cancelled deploys drop changes (severity: high, correctness)
