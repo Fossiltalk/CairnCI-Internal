@@ -405,10 +405,10 @@ jobs:
           SRC_DIR: ${{ env.EFFECTIVE_SOURCE_DIR }}
           DELTA: ${{ env.EFFECTIVE_DELTA }}
           ALLOW_DESTRUCTIVE: ${{ env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES }}
-          FROM: ${{ steps.base.outputs.from }}
+          DELTA_BASE: ${{ steps.base.outputs.from }}
         run: |
           set -euo pipefail
-          from="$FROM"
+          from="$DELTA_BASE"
           echo "from=$from" >> "$GITHUB_OUTPUT"
           if [ "$DELTA" != "true" ]; then
             echo "Full-branch mode: deploying the entire '$SRC_DIR'."
