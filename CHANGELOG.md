@@ -7,6 +7,13 @@ workflows by major tag (e.g. `@v1`); see
 
 ## [Unreleased]
 
+### Fixed
+
+- **A validation skipped for lack of changes now says so** (a `::notice::` and a
+  job summary), so a green run is not mistaken for a validated PR.
+- `docs/consumer-setup.md` §4B pointed at `ci-validate.yml` / `ci-deploy.yml`,
+  which are not published; it now points at `examples/caller-*.yml`.
+
 ### Security
 
 - **The toolchain cache could store org auth.** Both workflows cached `~/.sf`,

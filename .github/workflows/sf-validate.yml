@@ -507,6 +507,13 @@ jobs:
           else
             echo "has-changes=false" >> "$GITHUB_OUTPUT"
             echo "No deployable metadata changed — nothing to validate."
+            echo "::notice title=Validation skipped::No deployable metadata changed, so nothing was validated against the org. This green check does not mean the change was validated."
+            {
+              echo "### Validation skipped"
+              echo ""
+              echo "No deployable metadata changed, so **nothing was validated** against the org."
+              echo "A green check here does not mean this change was validated."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # Consumer extensions pinned to the pre-validate phase run before any
