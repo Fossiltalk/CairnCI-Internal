@@ -82,7 +82,7 @@ for (const wf of WORKFLOWS) {
     assert.match(step, /runner\.arch/);
     assert.match(step, /if: inputs\.cache-toolchain/);
     const yaml = readWorkflow(wf);
-    assert.match(yaml, /cache-toolchain:\n(?:\s+.*\n)*?\s+type: boolean\n\s+default: true/);
+    assert.match(yaml, /cache-toolchain:\n(?: +\S[^\n]*\n)*? +type: boolean\n +default: true/);
   });
 
   test(`${wf}: the job logs out of the org as its last step, always`, () => {
