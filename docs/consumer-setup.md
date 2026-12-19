@@ -31,8 +31,17 @@ Sections 1–3 apply to **both** paths. Then do **either** §4A or §4B.
 
 ```bash
 sf org login web --alias myorg          # one-time, interactive
-sf org display --target-org myorg --verbose   # copy the "Sfdx Auth Url" (force://...)
+# Store the org's auth URL (force://...) as the SFDX_AUTH_URL secret without
+# printing it. Needs Salesforce CLI 2.136.8 or later, plus jq and the gh CLI.
+sf org auth show-sfdx-auth-url --target-org myorg --json \
+  | jq -r .result.sfdxAuthUrl | gh secret set SFDX_AUTH_URL
+# For an Environment secret (§3), add --env <environment-name> to gh secret set.
 ```
+
+`sf org display --verbose` no longer shows the URL: since CLI 2.136.8 it prints
+`[REDACTED] Use 'sf org auth show-sfdx-auth-url' to view` instead. The workflows'
+pre-flight check fails fast with a clear message if `SFDX_AUTH_URL` does not
+start with `force://`, so a placeholder stored by mistake is caught before login.
 
 ## 3. Store the auth URL as a secret
 
@@ -248,6 +257,15 @@ not installed or used at all.
 
 See the `rule-deploy` section (§5b) for a related constraint; that feature also requires delta mode.
 
+> **Delta deploys assume every push deploys successfully.** A deploy diffs
+> from the branch's previous push (`github.event.before`), not from the last
+> commit that actually reached the org. If a deploy fails, or a queued deploy is
+> cancelled by GitHub's concurrency handling, its changes are left out of every
+> later delta, and the org quietly drifts from the branch. Until the deploy
+> tracks its last successful SHA, set `delta: false` on the **deploy** caller
+> if you cannot guarantee that (or re-run a full deploy after any failure).
+> Validation is not affected: it diffs a PR against its own base.
+
 > sfdx-git-delta is an unsigned Salesforce CLI plugin. Rather than auto-answering
 > the install prompt, the pipeline adds it to the CLI's
 > `unsignedPluginAllowList.json` so it installs without prompting. (See the
@@ -346,6 +364,7 @@ e.g. the field gate's `.cairnci/field-policy.json` (see
 | `rule-deploy`    | `false`          | `true` = 3-step path for MatchingRule/DuplicateRule (deactivate → update → activate). Delta mode only. See §5b. |
 | `omnistudio-standard-runtime-first` | `false` (deploy only) | `true` = OmniStudio Standard Runtime content deploys in its own step ahead of the rest. Delta mode only. See §5e. |
 | `config-file`    | `.cairnci/config.json` | Path to the optional JSON config file. |
+| `cache-toolchain` | `true`          | Cache the installed CLI and sfdx-git-delta in the Actions cache (keyed by OS, architecture and versions). Org auth is never cached. Set `false` on persistent self-hosted runners. See §8. |
 
 ## 8. Runners
 
@@ -354,6 +373,14 @@ toolchain install detects an existing `sf`/`sfdx-git-delta` at the requested
 version and skips reinstalling. Self-hosted runners that are not GitHub-hosted
 should have `git`, `node`, `npm`, `unzip`, and (for quick-deploy reuse) the `gh`
 CLI available; if `gh` is missing the deploy job simply runs a full deploy.
+
+On a persistent self-hosted runner the toolchain is already installed, so the
+Actions cache only costs upload time and cache quota: pass
+`cache-toolchain: false`. Either way, both workflows log out of the target org
+in a final `if: always()` step, so no org auth is left in the runner user's
+`~/.sf` / `~/.sfdx` after a job. Jobs on one runner share that home directory
+and the `target-org` alias, so do not run two CairnCI jobs at once under the
+same runner user.
 
 ## 9. Optional extensions
 
