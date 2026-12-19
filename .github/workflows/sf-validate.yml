@@ -1,6 +1,9 @@
 # Reusable workflow: validate a pull request against a Salesforce org.
 #
 # Consumers call this from a thin caller workflow triggered on pull_request.
+# It validates against the org of the SFDX_AUTH_URL secret, or, with
+# `org-mode: scratch`, against a fresh scratch org created from a Dev Hub and
+# deleted afterwards (validate-only; sf-deploy.yml never targets scratch orgs).
 # It performs a delta-only, check-only validation (no changes are committed to
 # the org) and publishes the resulting validation job-id as an artifact so a
 # later quick deploy can reuse it.
@@ -88,6 +91,16 @@ on:
         required: false
         type: string
         default: ""
+      org-mode:
+        description: "Where to validate. 'auth-url' (default): the org of the SFDX_AUTH_URL secret. 'scratch': a fresh scratch org created from the Dev Hub of the DEVHUB_SFDX_AUTH_URL secret (from scratch-def-file, 1-day lifetime) and deleted when the job ends. Scratch mode always validates the full source-dir (no delta, no destructive changes, no rule split), and its validation is never reused for a quick deploy."
+        required: false
+        type: string
+        default: "auth-url"
+      scratch-def-file:
+        description: "Scratch org definition file, used when org-mode is 'scratch'. Default: config/project-scratch-def.json."
+        required: false
+        type: string
+        default: "config/project-scratch-def.json"
       extensions-config-file:
         description: "Path to the optional, source-tracked extensions config JSON in the consumer repo. Extensions listed there run at the pre-validate / post-validate-success / post-validate-failure phases in config order. See docs/extensions.md. Default: .cairnci/extensions.json."
         required: false
@@ -96,6 +109,9 @@ on:
     secrets:
       SFDX_AUTH_URL:
         description: "SFDX auth URL (force://...) of the target org. Map it explicitly under the caller job's `secrets:` key when your repo is owned by a different account or organization than CairnCI-Public; `secrets: inherit` only crosses into reusable workflows of the same organization or enterprise. Same-owner callers may keep `secrets: inherit`. When the job is bound to a GitHub Environment (`environment` input) that holds a secret of this name, the environment secret takes precedence."
+        required: false
+      DEVHUB_SFDX_AUTH_URL:
+        description: "SFDX auth URL (force://...) of the Dev Hub, needed only when org-mode is 'scratch'. Map it explicitly under the caller job's `secrets:` key when your repo is owned by a different account or organization than CairnCI-Public (`secrets: inherit` does not cross owners)."
         required: false
 
 jobs:
@@ -116,8 +132,37 @@ jobs:
       - name: Pre-flight checks
         shell: bash
         env:
+          ORG_MODE: ${{ inputs.org-mode }}
+          SCRATCH_DEF_FILE: ${{ inputs.scratch-def-file }}
           SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
+          DEVHUB_SFDX_AUTH_URL: ${{ secrets.DEVHUB_SFDX_AUTH_URL }}
         run: |
+          case "${ORG_MODE:-auth-url}" in
+            auth-url) ;;
+            scratch)
+              # Scratch mode authenticates to the Dev Hub instead; SFDX_AUTH_URL is not used.
+              if [ -z "${DEVHUB_SFDX_AUTH_URL:-}" ]; then
+                echo "::error::org-mode 'scratch' needs the DEVHUB_SFDX_AUTH_URL secret (the Dev Hub's auth URL), and it is empty or not set. Map it explicitly under the caller job's \`secrets:\` key (see docs/consumer-setup.md section 5c)." >&2
+                exit 1
+              fi
+              case "$DEVHUB_SFDX_AUTH_URL" in
+                force://*) ;;
+                *)
+                  echo "::error::DEVHUB_SFDX_AUTH_URL is set but is not an SFDX auth URL (it must start with force://). Get it with \`sf org auth show-sfdx-auth-url --target-org <devhub-alias> --json | jq -r .result.sfdxAuthUrl | gh secret set DEVHUB_SFDX_AUTH_URL\`." >&2
+                  exit 1
+                  ;;
+              esac
+              if [ ! -f "$SCRATCH_DEF_FILE" ]; then
+                echo "::error::Scratch definition file '$SCRATCH_DEF_FILE' not found (set the scratch-def-file input)." >&2
+                exit 1
+              fi
+              exit 0
+              ;;
+            *)
+              echo "::error::org-mode must be 'auth-url' or 'scratch' (got '$ORG_MODE')." >&2
+              exit 1
+              ;;
+          esac
           if [ -z "${SFDX_AUTH_URL:-}" ]; then
             echo "::error::SFDX_AUTH_URL secret is empty or not set. If your repo is owned by a different account or organization than CairnCI-Public, \`secrets: inherit\` passes nothing: map SFDX_AUTH_URL explicitly under the caller job's \`secrets:\` key instead (see docs/consumer-setup.md)." >&2
             exit 1
@@ -151,6 +196,7 @@ jobs:
           IN_MIN_COVERAGE: ${{ inputs.min-coverage }}
           IN_RULE_DEPLOY: ${{ inputs.rule-deploy }}
           IN_ALLOW_DESTRUCTIVE_CHANGES: ${{ inputs.allow-destructive-changes }}
+          ORG_MODE: ${{ inputs.org-mode }}
         run: |
           node <<'EOF'
           const fs = require("fs");
@@ -210,9 +256,21 @@ jobs:
             EFFECTIVE_MIN_COVERAGE: "minCoverage",
             EFFECTIVE_RULE_DEPLOY: "ruleDeploy",
           };
+          const resolved = Object.fromEntries(Object.keys(defaults).map((k) => [k, pick(k)]));
+          // A new scratch org is empty: validate the whole source-dir, with nothing
+          // to delete and no active rules to work around.
+          if (process.env.ORG_MODE === "scratch") {
+            const forced = { allowDeltaDeploys: "false", allowDestructiveChanges: "false", ruleDeploy: "false" };
+            for (const [k, v] of Object.entries(forced)) {
+              if (resolved[k] !== v && (Object.hasOwn(inputs, k) && inputs[k] || cfg[k] != null)) {
+                console.log("::warning::org-mode 'scratch' validates the full source-dir against an empty org, so " + k + "=" + resolved[k] + " is ignored (using " + v + ").");
+              }
+              resolved[k] = v;
+            }
+          }
           let out = "";
           for (const [envName, key] of Object.entries(map)) {
-            const v = pick(key);
+            const v = resolved[key];
             out += envName + "=" + v + "\n";
             console.log("resolved " + envName + "=" + v);
           }
@@ -284,6 +342,7 @@ jobs:
           fi
 
       - name: Authenticate to target org
+        if: inputs.org-mode != 'scratch'
         shell: bash
         env:
           SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
@@ -295,6 +354,32 @@ jobs:
           sf org login sfdx-url --sfdx-url-file "$authfile" --alias target-org --set-default
           # Tells the final logout step this job owns the target-org login.
           echo "CAIRNCI_LOGGED_IN=true" >> "$GITHUB_ENV"
+
+      - name: Create scratch org
+        if: inputs.org-mode == 'scratch'
+        shell: bash
+        env:
+          DEVHUB_SFDX_AUTH_URL: ${{ secrets.DEVHUB_SFDX_AUTH_URL }}
+          SCRATCH_DEF_FILE: ${{ inputs.scratch-def-file }}
+        run: |
+          set -euo pipefail
+          authfile="$(mktemp)"
+          trap 'rm -f "$authfile"' EXIT
+          printf '%s' "$DEVHUB_SFDX_AUTH_URL" > "$authfile"
+          # No --set-default-dev-hub: the Dev Hub is always passed explicitly, so the
+          # runner user's global config is left alone.
+          sf org login sfdx-url --sfdx-url-file "$authfile" --alias cairnci-devhub
+          echo "CAIRNCI_DEVHUB_LOGGED_IN=true" >> "$GITHUB_ENV"
+          # Mark before creating: a create that times out may still leave an org,
+          # and the cleanup step tolerates one that does not exist.
+          echo "CAIRNCI_SCRATCH_CREATED=true" >> "$GITHUB_ENV"
+          sf org create scratch \
+            --definition-file "$SCRATCH_DEF_FILE" \
+            --target-dev-hub cairnci-devhub \
+            --alias target-org \
+            --set-default \
+            --duration-days 1 \
+            --wait 30
 
       - name: Prepare sources (delta or full branch)
         id: delta
@@ -514,6 +599,7 @@ jobs:
           HAS_RULES: ${{ steps.split-rules.outputs.has-rules }}
           ALLOW_DESTRUCTIVE: ${{ env.EFFECTIVE_ALLOW_DESTRUCTIVE_CHANGES }}
           DELTA: ${{ env.EFFECTIVE_DELTA }}
+          ORG_MODE: ${{ inputs.org-mode }}
         run: |
           set -euo pipefail
           # --post-destructive-changes requires --manifest. Redirect sfdx-project.json to
@@ -578,7 +664,7 @@ jobs:
           JOB_ID="$jobId" \
           TREE="$(git rev-parse 'HEAD^{tree}')" \
           BASE_TREE="$(git rev-parse "${DELTA_FROM}^{tree}")" \
-          node -e 'const e=process.env;require("fs").writeFileSync("validation.json",JSON.stringify({version:2,jobId:e.JOB_ID||"",sha:e.HEAD_SHA||"",tree:e.TREE,baseTree:e.BASE_TREE,delta:e.DELTA==="true",allowDestructive:e.ALLOW_DESTRUCTIVE==="true"})+"\n")'
+          node -e 'const e=process.env;require("fs").writeFileSync("validation.json",JSON.stringify({version:2,jobId:e.JOB_ID||"",sha:e.HEAD_SHA||"",tree:e.TREE,baseTree:e.BASE_TREE,delta:e.DELTA==="true",allowDestructive:e.ALLOW_DESTRUCTIVE==="true",orgMode:e.ORG_MODE})+"\n")'
           echo "job-id=$jobId" >> "$GITHUB_OUTPUT"
           echo "coverage=$coveragePct" >> "$GITHUB_OUTPUT"
           [ "$code" -eq 0 ] || { echo "::error::Validation failed." >&2; exit "$code"; }
@@ -622,8 +708,10 @@ jobs:
           fi
           echo "Coverage OK."
 
+      # Never published in scratch mode: a scratch org's validation can't be
+      # quick-deployed anywhere else (sf-deploy.yml also rejects orgMode 'scratch').
       - name: Upload validation job-id
-        if: steps.validate.outputs.job-id != ''
+        if: steps.validate.outputs.job-id != '' && inputs.org-mode != 'scratch'
         uses: actions/upload-artifact@v7
         with:
           name: sf-validation-${{ github.event.pull_request.head.sha || github.sha }}
@@ -668,3 +756,27 @@ jobs:
           fi
           # Login set target-org as the global default; don't leave it dangling.
           sf config unset target-org --global >/dev/null 2>&1 || true
+
+      # Scratch mode: delete the org this job created, then drop the Dev Hub
+      # login. Gated on the markers the create step wrote, like the logout above.
+      # The org also expires on its own after one day.
+      - name: Delete scratch org
+        if: always() && env.CAIRNCI_SCRATCH_CREATED == 'true'
+        shell: bash
+        run: |
+          if out="$(sf org delete scratch --target-org target-org --no-prompt 2>&1)"; then
+            echo "Deleted the scratch org."
+          else
+            echo "::warning::Could not delete the scratch org (it expires within a day): $(printf '%s' "$out" | tail -n 1)"
+          fi
+          sf config unset target-org --global >/dev/null 2>&1 || true
+
+      - name: Log out of Dev Hub
+        if: always() && env.CAIRNCI_DEVHUB_LOGGED_IN == 'true'
+        shell: bash
+        run: |
+          if out="$(sf org logout --target-org cairnci-devhub --no-prompt 2>&1)"; then
+            echo "Logged out of the Dev Hub."
+          else
+            echo "::warning::Could not log out of the Dev Hub: $(printf '%s' "$out" | tail -n 1)"
+          fi

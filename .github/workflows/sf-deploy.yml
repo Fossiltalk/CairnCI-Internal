@@ -591,7 +591,8 @@ jobs:
             exit 0
           fi
           # A validation is reused only if it validated EXACTLY what this deploy would
-          # send: same HEAD tree, same delta-base tree, same delta/destructive mode.
+          # send: same HEAD tree, same delta-base tree, same delta/destructive mode,
+          # against a real org (never one from sf-validate's org-mode: scratch).
           # Anything else (a stale base, another PR, a later commit) -> full deploy.
           headTree="$(git rev-parse 'HEAD^{tree}')"
           baseTree="$(git rev-parse "${DELTA_FROM}^{tree}")"
@@ -631,6 +632,7 @@ jobs:
               const ok = v && v.version===2
                 && v.tree===e.HEAD_TREE && v.baseTree===e.BASE_TREE
                 && v.delta===(e.DELTA==="true") && v.allowDestructive===(e.ALLOW_DESTRUCTIVE==="true")
+                && (v.orgMode===undefined || v.orgMode==="auth-url")
                 && typeof v.jobId==="string" && /^0Af[0-9A-Za-z]{12,15}$/.test(v.jobId);
               if (ok) process.stdout.write(v.jobId);' 2>/dev/null || true)"
             if [ -n "$jid" ]; then

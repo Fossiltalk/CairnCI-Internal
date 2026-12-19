@@ -60,3 +60,10 @@ test("both resolvers share one allKeys list, the union of their defaults", () =>
   assert.deepEqual(v.all, d.all);
   assert.deepEqual([...new Set([...v.defaults, ...d.defaults])].sort(), [...v.all].sort());
 });
+
+test("docs defaults for the validate-only scratch inputs match sf-validate.yml", () => {
+  for (const name of ["org-mode", "scratch-def-file"]) {
+    assert.equal(docsDefault(name), inputDefault(readWorkflow("sf-validate.yml"), name), name);
+    assert.doesNotMatch(readWorkflow("sf-deploy.yml"), new RegExp(`\\n      ${name}:\\n`), `${name} must stay validate-only`);
+  }
+});
