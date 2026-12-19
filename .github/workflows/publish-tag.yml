@@ -118,6 +118,12 @@ jobs:
             cp -a "$p" "public-repo/$p"
           done
 
+          # Pin the published workflows' calls to their own composite actions
+          # (Fossiltalk/CairnCI-Public/.github/actions/*@v1) to this exact tag,
+          # so a consumer pinned to sf-*.yml@vX.Y.Z runs the matching action.
+          # Fails the release if any self-reference is left unpinned.
+          node .github/scripts/pin-self-references.mjs "$TAG" public-repo
+
           cd public-repo
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

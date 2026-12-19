@@ -1,5 +1,5 @@
-// Shared helpers for tests that exercise the scripts embedded in
-// .github/workflows/sf-deploy.yml. The workflow's logic lives in scripts
+// Shared helpers for tests that exercise the scripts embedded in the reusable
+// workflows (.github/workflows/sf-deploy.yml, sf-validate.yml). The workflows' logic lives in scripts
 // embedded in the YAML (it must — the reusable workflow runs in the
 // consumer's checkout, so it can't reference files from this repo), so tests
 // extract those embedded scripts by step name and run them directly.
@@ -15,8 +15,17 @@ import { fileURLToPath } from "node:url";
 export const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-export const workflowYaml = fs.readFileSync(
-  path.join(repoRoot, ".github", "workflows", "sf-deploy.yml"), "utf8");
+// Either reusable workflow, by file name (read once). Step helpers default to
+// sf-deploy.yml.
+const workflows = new Map();
+export function readWorkflow(file) {
+  if (!workflows.has(file)) {
+    workflows.set(file, fs.readFileSync(path.join(repoRoot, ".github", "workflows", file), "utf8"));
+  }
+  return workflows.get(file);
+}
+
+export const workflowYaml = readWorkflow("sf-deploy.yml");
 
 // The four OmniStudio Standard Runtime *content* types the split filters on.
 export const OMNI_TYPES = [
@@ -36,10 +45,10 @@ export const EXCLUDED_TYPES = [
 // --- workflow extraction ------------------------------------------------------
 // Steps sit at a fixed indentation in sf-deploy.yml (6 spaces for the list
 // item, 10 for `run: |` content), so plain text slicing is reliable here.
-export function stepLines(name) {
-  const lines = workflowYaml.split("\n");
+export function stepLines(name, file = "sf-deploy.yml") {
+  const lines = readWorkflow(file).split("\n");
   const start = lines.findIndex((l) => l === `      - name: ${name}`);
-  assert.notEqual(start, -1, `step not found in sf-deploy.yml: ${name}`);
+  assert.notEqual(start, -1, `step not found in ${file}: ${name}`);
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i++) {
     if (/^      - name: /.test(lines[i])) { end = i; break; }
@@ -47,14 +56,14 @@ export function stepLines(name) {
   return lines.slice(start, end);
 }
 
-export function stepIf(name) {
-  const line = stepLines(name).find((l) => /^        if: /.test(l));
+export function stepIf(name, file) {
+  const line = stepLines(name, file).find((l) => /^        if: /.test(l));
   return line ? line.trim() : "";
 }
 
 // Body of the step's `run: |` block, dedented to what bash actually executes.
-export function stepRun(name) {
-  const lines = stepLines(name);
+export function stepRun(name, file) {
+  const lines = stepLines(name, file);
   const idx = lines.findIndex((l) => /^        run: \|/.test(l));
   assert.notEqual(idx, -1, `no run block in step: ${name}`);
   const body = [];
@@ -68,8 +77,8 @@ export function stepRun(name) {
 }
 
 // The embedded Node script between  node <<'EOF'  and  EOF .
-export function stepNodeScript(name) {
-  const run = stepRun(name);
+export function stepNodeScript(name, file) {
+  const run = stepRun(name, file);
   const m = run.match(/node <<'EOF'\n([\s\S]*?)\nEOF(\n|$)/);
   assert.ok(m, `no node heredoc in step: ${name}`);
   return m[1];

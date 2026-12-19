@@ -5,6 +5,11 @@
 # Environments) and store that org's SFDX_AUTH_URL secret on the environment.
 # Only list branches that have a deployable org.
 #
+# GitHub Environments on private repos need GitHub Pro, Team or Enterprise. On
+# GitHub Free (private repo), delete the `environment:` line below and store
+# SFDX_AUTH_URL as a repository secret instead (one deployable branch per repo
+# secret, or one caller per branch with its own secret name mapped below).
+#
 # Extensions (from CairnCI-Extensions or your own) are added as additional jobs
 # alongside or after the core deploy job. See the commented examples at the
 # bottom of this file.
@@ -25,7 +30,8 @@ jobs:
   deploy:
     uses: Fossiltalk/CairnCI-Public/.github/workflows/sf-deploy.yml@v1
     with:
-      environment: ${{ github.ref_name }} # branch name == environment name
+      # Branch name == environment name. GitHub Free, private repo: remove (see top).
+      environment: ${{ github.ref_name }}
       source-dir: force-app
       test-level: RunLocalTests
       # Optional: if the deploy to the org fails, re-align git with the org.
