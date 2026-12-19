@@ -9,6 +9,9 @@ workflows by major tag (e.g. `@v1`); see
 
 ### Fixed
 
+- **A validation that ran no tests no longer reports `coverage=100%`.** The
+  coverage gate now reports "n/a (no tests ran)" with a warning and job summary
+  instead of passing as fully covered (Public #7).
 - **A validation skipped for lack of changes now says so** (a `::notice::` and a
   job summary), so a green run is not mistaken for a validated PR.
 - `docs/consumer-setup.md` §4B pointed at `ci-validate.yml` / `ci-deploy.yml`,

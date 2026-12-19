@@ -715,7 +715,7 @@ jobs:
           set -e
           echo "$out"
           jobId="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);process.stdout.write((j.result&&j.result.id)||"")}catch(e){}})')"
-          coveragePct="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);const rtr=j.result&&j.result.details&&j.result.details.runTestResult;const raw=rtr&&rtr.codeCoverage;if(raw!==undefined&&!Array.isArray(raw)&&typeof raw!=="object")throw new Error("shape");const cov=raw===undefined?[]:(Array.isArray(raw)?raw:[raw]);const total=cov.reduce((s,c)=>s+(c.numLocations||0),0);const covered=cov.reduce((s,c)=>s+((c.numLocations||0)-(c.numLocationsNotCovered||0)),0);process.stdout.write(total>0?String(Math.floor(covered/total*100)):"100")}catch(e){process.stdout.write("unknown")}})')"
+          coveragePct="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);const rtr=j.result&&j.result.details&&j.result.details.runTestResult;const raw=rtr&&rtr.codeCoverage;if(raw!==undefined&&!Array.isArray(raw)&&typeof raw!=="object")throw new Error("shape");const cov=raw===undefined?[]:(Array.isArray(raw)?raw:[raw]);const total=cov.reduce((s,c)=>s+(c.numLocations||0),0);const covered=cov.reduce((s,c)=>s+((c.numLocations||0)-(c.numLocationsNotCovered||0)),0);process.stdout.write(total>0?String(Math.floor(covered/total*100)):"none")}catch(e){process.stdout.write("unknown")}})')"
           # Record exactly what was validated. sf-deploy reuses this job-id only when
           # its own HEAD tree and delta-base tree match these, so a quick deploy can
           # never ship a package built from different content (a stale base, another
@@ -728,7 +728,11 @@ jobs:
           echo "job-id=$jobId" >> "$GITHUB_OUTPUT"
           echo "coverage=$coveragePct" >> "$GITHUB_OUTPUT"
           [ "$code" -eq 0 ] || { echo "::error::Validation failed." >&2; exit "$code"; }
-          echo "Validation OK. job-id=$jobId  coverage=${coveragePct}%"
+          if [ "$coveragePct" = "none" ]; then
+            echo "Validation OK. job-id=$jobId  coverage=n/a (no tests ran)"
+          else
+            echo "Validation OK. job-id=$jobId  coverage=${coveragePct}%"
+          fi
 
       - name: Validate rules — Activate (check-only)
         if: steps.split-rules.outputs.has-rules == 'true'
@@ -756,6 +760,18 @@ jobs:
           if ! [[ "${MIN_COVERAGE}" =~ ^[0-9]+$ ]] || [ "${MIN_COVERAGE}" -gt 100 ]; then
             echo "::error::minCoverage must be a whole number from 0 to 100 (got '${MIN_COVERAGE}')." >&2
             exit 1
+          fi
+          if [ "${COVERAGE}" = "none" ]; then
+            # No Apex test ran, so there is no coverage figure. Reporting 100%
+            # here made a PR look tested when it was not.
+            echo "::warning title=No tests ran::The validation ran no Apex tests, so the ${MIN_COVERAGE}% coverage gate was not evaluated. Failures and low org-wide coverage can still surface when this change is deployed."
+            {
+              echo "### No tests ran"
+              echo ""
+              echo "This validation executed **no Apex tests**, so the ${MIN_COVERAGE}% coverage gate was **not evaluated**."
+              echo "Test failures or low org-wide coverage can still appear at deploy time."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           if ! [[ "${COVERAGE}" =~ ^[0-9]+$ ]]; then
             echo "::error::Could not read test coverage from the validation result (got '${COVERAGE}'); refusing to pass the coverage gate." >&2
