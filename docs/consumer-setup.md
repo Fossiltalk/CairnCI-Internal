@@ -147,10 +147,10 @@ reviewed and pinned (no external action references at run time).
    [CairnCI-Extensions](https://github.com/Fossiltalk/CairnCI-Extensions).
 
 2. **Add caller workflows that reference the copies locally** (note `./` instead
-   of `Fossiltalk/CairnCI-Public/...@v1`). The repo's own dogfood callers are ready
-   templates — copy them:
-   - [`.github/workflows/ci-validate.yml`](../.github/workflows/ci-validate.yml)
-   - [`.github/workflows/ci-deploy.yml`](../.github/workflows/ci-deploy.yml)
+   of `Fossiltalk/CairnCI-Public/...@v1`). Start from the example callers and
+   change each `uses:` line to the local `./.github/workflows/...` path:
+   - [`examples/caller-validate.yml`](../examples/caller-validate.yml)
+   - [`examples/caller-deploy.yml`](../examples/caller-deploy.yml)
 
    ```yaml
    # .github/workflows/sf-validate.yml (your caller)
