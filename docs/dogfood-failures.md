@@ -239,6 +239,8 @@ base the delta on the SHA of the last successful deploy (e.g. a tag or a stored 
 
 **Status (2026-12-10): docs warning on branch `dogfood/pr-a-security-hygiene` (PR A, not yet opened).** `consumer-setup.md` §5d now warns that delta deploys are safe only if every push deploys successfully, with `delta: false` as the workaround. The last-successful-deploy base (design in the handoff) awaits the maintainer's decision.
 
+**Status (2026-12-10): fixed on branch `dogfood/pr-g-deploy-delta-base` (PR G, not yet opened; stacked on PR F).** Maintainer chose to build it. `sf-deploy.yml` records each fully successful deploy in the tag `cairnci/deployed/<branch>` (compare-and-swap, forward only) and diffs the next deploy from it; no usable tag means one full deploy. `sf-validate.yml` uses the same base so quick deploys match. Opt out with `deltaBase: push`. The §5d warning is replaced by the new behavior. Tested at git level in temp repos only, not against a real org or GitHub tag ruleset.
+
 ---
 
 ## F11 — docs recommend `environment: ${{ github.ref_name }}` without the plan caveat (severity: low)
