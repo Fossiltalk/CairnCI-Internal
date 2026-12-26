@@ -147,10 +147,10 @@ reviewed and pinned (no external action references at run time).
    [CairnCI-Extensions](https://github.com/Fossiltalk/CairnCI-Extensions).
 
 2. **Add caller workflows that reference the copies locally** (note `./` instead
-   of `Fossiltalk/CairnCI-Public/...@v1`). The repo's own dogfood callers are ready
-   templates — copy them:
-   - [`.github/workflows/ci-validate.yml`](../.github/workflows/ci-validate.yml)
-   - [`.github/workflows/ci-deploy.yml`](../.github/workflows/ci-deploy.yml)
+   of `Fossiltalk/CairnCI-Public/...@v1`). The example callers are ready
+   templates: copy them and change each `uses:` line to the local `./` path:
+   - [`examples/caller-validate.yml`](../examples/caller-validate.yml)
+   - [`examples/caller-deploy.yml`](../examples/caller-deploy.yml)
 
    ```yaml
    # .github/workflows/sf-validate.yml (your caller)
@@ -467,6 +467,7 @@ One file serves both workflows; each reads the keys that apply to it:
 | `wait` | `wait` | `60` | validate, deploy |
 | `ruleDeploy` | `rule-deploy` | `false` | validate, deploy |
 | `minCoverage` | `min-coverage` | `75` | validate |
+| `noTestsRun` | `no-tests-run` | `warn` | validate |
 | `rollbackStrategy` | `rollback-strategy` | `none` | deploy |
 | `omnistudioStandardRuntimeFirst` | `omnistudio-standard-runtime-first` | `false` | deploy |
 
