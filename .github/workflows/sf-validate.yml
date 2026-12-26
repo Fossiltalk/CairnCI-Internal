@@ -86,6 +86,11 @@ on:
         required: false
         type: string
         default: ""
+      no-tests-run:
+        description: "What to do when the validation ran no Apex tests, so there is no coverage to check (common when a delta touches no Apex). 'warn' passes with a warning and a note in the run summary; 'fail' fails the coverage gate. Ignored when test-level is NoTestRun. Default: warn."
+        required: false
+        type: string
+        default: ""
       rule-deploy:
         description: "When 'true', MatchingRule and DuplicateRule metadata is extracted into a separate 3-step path (deactivate → update → activate) to work around Salesforce's active-rule edit restriction. Only applies in delta mode. Default: false."
         required: false
@@ -200,6 +205,7 @@ jobs:
           IN_TESTS: ${{ inputs.tests }}
           IN_WAIT: ${{ inputs.wait }}
           IN_MIN_COVERAGE: ${{ inputs.min-coverage }}
+          IN_NO_TESTS_RUN: ${{ inputs.no-tests-run }}
           IN_RULE_DEPLOY: ${{ inputs.rule-deploy }}
           IN_ALLOW_DESTRUCTIVE_CHANGES: ${{ inputs.allow-destructive-changes }}
           ORG_MODE: ${{ inputs.org-mode }}
@@ -218,7 +224,7 @@ jobs:
           } else {
             console.log("No config file at '" + cfgPath + "' — using inputs/defaults.");
           }
-          const defaults = { sourceDir: "force-app", allowDeltaDeploys: "true", deltaBase: "last-deploy", allowDestructiveChanges: "false", testLevel: "RunLocalTests", tests: "", wait: "60", minCoverage: "75", ruleDeploy: "false" };
+          const defaults = { sourceDir: "force-app", allowDeltaDeploys: "true", deltaBase: "last-deploy", allowDestructiveChanges: "false", testLevel: "RunLocalTests", tests: "", wait: "60", minCoverage: "75", noTestsRun: "warn", ruleDeploy: "false" };
           // Config-file aliases (alias -> canonical key). `delta` matches the input name.
           const aliases = { delta: "allowDeltaDeploys" };
           for (const [alias, key] of Object.entries(aliases)) {
@@ -229,7 +235,7 @@ jobs:
           // Every key either workflow reads from the shared config file. Identical in
           // sf-validate.yml and sf-deploy.yml (a unit test checks); keys missing from
           // this workflow's defaults belong to the other one.
-          const allKeys = ["sourceDir", "allowDeltaDeploys", "deltaBase", "allowDestructiveChanges", "testLevel", "tests", "wait", "minCoverage", "rollbackStrategy", "ruleDeploy", "omnistudioStandardRuntimeFirst"];
+          const allKeys = ["sourceDir", "allowDeltaDeploys", "deltaBase", "allowDestructiveChanges", "testLevel", "tests", "wait", "minCoverage", "noTestsRun", "rollbackStrategy", "ruleDeploy", "omnistudioStandardRuntimeFirst"];
           const otherWorkflowKeys = allKeys.filter((k) => !Object.hasOwn(defaults, k));
           for (const k of Object.keys(cfg)) {
             if (k === "$comment" || Object.hasOwn(defaults, k) || Object.hasOwn(aliases, k)) continue;
@@ -245,6 +251,7 @@ jobs:
             tests: process.env.IN_TESTS,
             wait: process.env.IN_WAIT,
             minCoverage: process.env.IN_MIN_COVERAGE,
+            noTestsRun: process.env.IN_NO_TESTS_RUN,
             ruleDeploy: process.env.IN_RULE_DEPLOY,
           };
           const pick = (k) => {
@@ -262,6 +269,7 @@ jobs:
             EFFECTIVE_TESTS: "tests",
             EFFECTIVE_WAIT: "wait",
             EFFECTIVE_MIN_COVERAGE: "minCoverage",
+            EFFECTIVE_NO_TESTS_RUN: "noTestsRun",
             EFFECTIVE_RULE_DEPLOY: "ruleDeploy",
           };
           const resolved = Object.fromEntries(Object.keys(defaults).map((k) => [k, pick(k)]));
@@ -506,7 +514,11 @@ jobs:
             echo "Only deletions changed — validating the destructive changes."
           else
             echo "has-changes=false" >> "$GITHUB_OUTPUT"
-            echo "No deployable metadata changed — nothing to validate."
+            # Visible on the run page, not just in the step log: a green check here
+            # means nothing was validated, not that a validation passed.
+            echo "::notice title=Nothing validated::No deployable metadata changed in '$SRC_DIR', so no validation was run against the org."
+            echo "### Nothing validated" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "No deployable metadata changed in \`$SRC_DIR\`, so no validation was run against the org." >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
 
       # Consumer extensions pinned to the pre-validate phase run before any
@@ -708,7 +720,7 @@ jobs:
           set -e
           echo "$out"
           jobId="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);process.stdout.write((j.result&&j.result.id)||"")}catch(e){}})')"
-          coveragePct="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);const rtr=j.result&&j.result.details&&j.result.details.runTestResult;const raw=rtr&&rtr.codeCoverage;if(raw!==undefined&&!Array.isArray(raw)&&typeof raw!=="object")throw new Error("shape");const cov=raw===undefined?[]:(Array.isArray(raw)?raw:[raw]);const total=cov.reduce((s,c)=>s+(c.numLocations||0),0);const covered=cov.reduce((s,c)=>s+((c.numLocations||0)-(c.numLocationsNotCovered||0)),0);process.stdout.write(total>0?String(Math.floor(covered/total*100)):"100")}catch(e){process.stdout.write("unknown")}})')"
+          coveragePct="$(printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);const rtr=j.result&&j.result.details&&j.result.details.runTestResult;const raw=rtr&&rtr.codeCoverage;if(raw!==undefined&&!Array.isArray(raw)&&typeof raw!=="object")throw new Error("shape");const cov=raw===undefined?[]:(Array.isArray(raw)?raw:[raw]);const total=cov.reduce((s,c)=>s+(c.numLocations||0),0);const covered=cov.reduce((s,c)=>s+((c.numLocations||0)-(c.numLocationsNotCovered||0)),0);const ran=Number((rtr&&rtr.numTestsRun)??(j.result&&j.result.numberTestsCompleted)??0);process.stdout.write(total>0?String(Math.floor(covered/total*100)):(ran>0?"100":"none"))}catch(e){process.stdout.write("unknown")}})')"
           # Record exactly what was validated. sf-deploy reuses this job-id only when
           # its own HEAD tree and delta-base tree match these, so a quick deploy can
           # never ship a package built from different content (a stale base, another
@@ -721,7 +733,11 @@ jobs:
           echo "job-id=$jobId" >> "$GITHUB_OUTPUT"
           echo "coverage=$coveragePct" >> "$GITHUB_OUTPUT"
           [ "$code" -eq 0 ] || { echo "::error::Validation failed." >&2; exit "$code"; }
-          echo "Validation OK. job-id=$jobId  coverage=${coveragePct}%"
+          if [ "$coveragePct" = "none" ]; then
+            echo "Validation OK. job-id=$jobId  coverage=n/a (no Apex tests ran)"
+          else
+            echo "Validation OK. job-id=$jobId  coverage=${coveragePct}%"
+          fi
 
       - name: Validate rules — Activate (check-only)
         if: steps.split-rules.outputs.has-rules == 'true'
@@ -743,12 +759,32 @@ jobs:
         env:
           COVERAGE: ${{ steps.validate.outputs.coverage }}
           MIN_COVERAGE: ${{ env.EFFECTIVE_MIN_COVERAGE }}
+          NO_TESTS_RUN: ${{ env.EFFECTIVE_NO_TESTS_RUN }}
+          TEST_LEVEL: ${{ env.EFFECTIVE_TEST_LEVEL }}
         run: |
           set -euo pipefail
           # Fail closed: a malformed threshold or an unreadable result must not pass.
           if ! [[ "${MIN_COVERAGE}" =~ ^[0-9]+$ ]] || [ "${MIN_COVERAGE}" -gt 100 ]; then
             echo "::error::minCoverage must be a whole number from 0 to 100 (got '${MIN_COVERAGE}')." >&2
             exit 1
+          fi
+          # No Apex tests ran, so there is no coverage to measure. Never report
+          # that as 100%: the deploy may still run tests and fail on them.
+          if [ "${COVERAGE}" = "none" ]; then
+            if [ "${TEST_LEVEL}" = "NoTestRun" ]; then
+              echo "No Apex tests ran (test-level NoTestRun), so there is no coverage to check."
+              exit 0
+            fi
+            msg="No Apex tests ran in this validation (test-level ${TEST_LEVEL}), so coverage could not be checked. The deploy may still run tests and fail on them."
+            {
+              echo "### Coverage not checked"
+              echo "$msg"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            case "${NO_TESTS_RUN}" in
+              warn) echo "::warning title=No tests ran::${msg} Set noTestsRun to 'fail' to fail instead."; exit 0 ;;
+              fail) echo "::error title=No tests ran::${msg} (noTestsRun is 'fail')" >&2; exit 1 ;;
+              *) echo "::error::noTestsRun must be 'warn' or 'fail' (got '${NO_TESTS_RUN}')." >&2; exit 1 ;;
+            esac
           fi
           if ! [[ "${COVERAGE}" =~ ^[0-9]+$ ]]; then
             echo "::error::Could not read test coverage from the validation result (got '${COVERAGE}'); refusing to pass the coverage gate." >&2

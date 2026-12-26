@@ -202,7 +202,7 @@ jobs:
           // Every key either workflow reads from the shared config file. Identical in
           // sf-validate.yml and sf-deploy.yml (a unit test checks); keys missing from
           // this workflow's defaults belong to the other one.
-          const allKeys = ["sourceDir", "allowDeltaDeploys", "deltaBase", "allowDestructiveChanges", "testLevel", "tests", "wait", "minCoverage", "rollbackStrategy", "ruleDeploy", "omnistudioStandardRuntimeFirst"];
+          const allKeys = ["sourceDir", "allowDeltaDeploys", "deltaBase", "allowDestructiveChanges", "testLevel", "tests", "wait", "minCoverage", "noTestsRun", "rollbackStrategy", "ruleDeploy", "omnistudioStandardRuntimeFirst"];
           const otherWorkflowKeys = allKeys.filter((k) => !Object.hasOwn(defaults, k));
           for (const k of Object.keys(cfg)) {
             if (k === "$comment" || Object.hasOwn(defaults, k) || Object.hasOwn(aliases, k)) continue;
