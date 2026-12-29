@@ -7669,17 +7669,20 @@ const parseControlResponse_1 = __webpack_require__(5931);
 const parseList_1 = __webpack_require__(1641);
 const parseListMLSD_1 = __webpack_require__(5287);
 const ProgressTracker_1 = __webpack_require__(5475);
+const safePathNames_1 = __webpack_require__(3680);
 const StringWriter_1 = __webpack_require__(5494);
 const transfer_1 = __webpack_require__(5115);
 // Use promisify to keep the library compatible with Node 8.
 const fsReadDir = (0, util_1.promisify)(fs_1.readdir);
 const fsMkDir = (0, util_1.promisify)(fs_1.mkdir);
 const fsStat = (0, util_1.promisify)(fs_1.stat);
+const fsFStat = (0, util_1.promisify)(fs_1.fstat);
 const fsOpen = (0, util_1.promisify)(fs_1.open);
 const fsClose = (0, util_1.promisify)(fs_1.close);
 const fsUnlink = (0, util_1.promisify)(fs_1.unlink);
 const defaultClientOptions = {
-    allowSeparateTransferHost: true,
+    /** For security reasons this library should not allow separate transfer hosts by default. */
+    allowSeparateTransferHost: false,
     maxListingBytes: 40 * 1024 * 1024
 };
 const LIST_COMMANDS_DEFAULT = () => ["LIST -a", "LIST"];
@@ -7747,7 +7750,17 @@ class Client {
      * explicit TLS. There are still FTP servers that support only implicit TLS, though.
      */
     connectImplicitTLS(host = "localhost", port = 21, tlsOptions = {}) {
+        var _a;
         this.ftp.reset();
+        // Remember the host identity so future data connections can resume this TLS
+        // session. Since Node.js v24.17.0 (CVE-2026-48934) a reusable TLS session is
+        // bound to the host it was authenticated for, and resumption is refused when
+        // the resuming connection's identity (servername ?? host ?? socket._host)
+        // differs. Data connections connect to the PASV/EPSV target, so without an
+        // explicit host they'd resume under a different (or missing) identity and the
+        // server would report the session as not resumed. This mirrors what `access`
+        // already does for explicit TLS, see https://github.com/patrickjuchli/basic-ftp/issues/166.
+        tlsOptions.host = (_a = tlsOptions.host) !== null && _a !== void 0 ? _a : host;
         this.ftp.socket = (0, tls_1.connect)(port, host, tlsOptions, () => this.ftp.log(`Connected to ${(0, netUtils_1.describeAddress)(this.ftp.socket)} (${(0, netUtils_1.describeTLS)(this.ftp.socket)})`));
         this.ftp.tlsOptions = tlsOptions;
         return this._handleConnectResponse();
@@ -7808,7 +7821,17 @@ class Client {
      */
     async useTLS(options = {}, command = "AUTH TLS") {
         const ret = await this.send(command);
-        this.ftp.socket = await (0, netUtils_1.upgradeSocket)(this.ftp.socket, options);
+        const socket = this.ftp.socket;
+        try {
+            this.ftp.socket = await (0, netUtils_1.upgradeSocket)(socket, options, this.ftp.timeout);
+        }
+        catch (err) {
+            // Don't close a new connection the user might have opened in the meantime.
+            if (this.ftp.socket === socket) {
+                this.ftp.closeWithError(err);
+            }
+            throw err;
+        }
         this.ftp.tlsOptions = options; // Keep the TLS options for later data connections that should use the same options.
         this.ftp.log(`Control socket is using: ${(0, netUtils_1.describeTLS)(this.ftp.socket)}`);
         return ret;
@@ -8044,7 +8067,16 @@ class Client {
             autoClose: false
         });
         try {
-            return await this._uploadFromStream(source, remotePath, command);
+            const expectedBytes = await expectedBytesFromLocalFile(fd, options);
+            const response = await this._uploadFromStream(source, remotePath, command);
+            // A local file that is modified while it is being read results in an incomplete
+            // upload. Neither the FTP server nor the data connection can detect this, the
+            // transfer just ends early and is reported as successful. Compare what we read
+            // with what we expected to read to turn this into an error instead.
+            if (expectedBytes !== undefined && source.bytesRead !== expectedBytes) {
+                throw new Error(`Local file "${localPath}" changed while it was being uploaded to "${remotePath}": expected to send ${expectedBytes} bytes but sent ${source.bytesRead}. The remote file is incomplete.`);
+            }
+            return response;
         }
         finally {
             await ignoreError(() => fsClose(fd));
@@ -8284,8 +8316,7 @@ class Client {
     async _downloadFromWorkingDir(localDirPath) {
         await ensureLocalDirectory(localDirPath);
         for (const file of await this.list()) {
-            const hasInvalidName = !file.name || (0, path_1.basename)(file.name) !== file.name;
-            if (hasInvalidName) {
+            if (!(0, safePathNames_1.isSafePathName)(file.name)) {
                 const safeName = JSON.stringify(file.name);
                 this.ftp.log(`Invalid filename from server listing, will skip file. (${safeName})`);
                 continue;
@@ -8432,6 +8463,24 @@ async function ensureLocalDirectory(path) {
         await fsMkDir(path, { recursive: true });
     }
 }
+/**
+ * Return how many bytes an upload should read from an open local file, taking the optional
+ * range described by `options` into account. Returns `undefined` if the size can't be known
+ * upfront, for example because the source is a pipe or another non-regular file.
+ */
+async function expectedBytesFromLocalFile(fd, options) {
+    var _a;
+    const stats = await fsFStat(fd);
+    if (!stats.isFile()) {
+        return undefined;
+    }
+    const start = (_a = options.localStart) !== null && _a !== void 0 ? _a : 0;
+    // `localEndInclusive` beyond the end of the file just means "read until the end".
+    const endExclusive = options.localEndInclusive !== undefined
+        ? Math.min(options.localEndInclusive + 1, stats.size)
+        : stats.size;
+    return Math.max(0, endExclusive - start);
+}
 async function ignoreError(func) {
     try {
         return await func();
@@ -8551,6 +8600,8 @@ FileInfo.UnixPermission = {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.FTPContext = exports.FTPError = void 0;
 const net_1 = __webpack_require__(9278);
+const tls_1 = __webpack_require__(4756);
+const netUtils_1 = __webpack_require__(6156);
 const parseControlResponse_1 = __webpack_require__(5931);
 /**
  * Describes an FTP server error response including the FTP response code.
@@ -8566,8 +8617,11 @@ exports.FTPError = FTPError;
 function doNothing() {
     /** Do nothing */
 }
-// Limit the accepted size of the control response.
-const maxControlResponseLength = 2 ** 16;
+function isUTF16(encoding) {
+    return encoding !== undefined && /^(utf-?16le|ucs-?2)$/i.test(encoding);
+}
+// Limit the accepted size of the control response. Responses are short, listings use the data connection.
+const maxControlResponseLength = 2 ** 13;
 /**
  * FTPContext holds the control and data sockets of an FTP connection and provides a
  * simplified way to interact with an FTP server, handle responses, errors and timeouts.
@@ -8590,6 +8644,8 @@ class FTPContext {
         this.ipFamily = undefined;
         /** Options for TLS connections. */
         this.tlsOptions = {};
+        /** Most recent TLS session from the control connection, used to resume the session on data connections. */
+        this.tlsSessionStore = undefined;
         /** A multiline response might be received as multiple chunks. */
         this._partialResponse = "";
         this._encoding = encoding;
@@ -8655,7 +8711,9 @@ class FTPContext {
         this.dataSocket = undefined;
         // This being a reset, reset any other state apart from the socket.
         this.tlsOptions = {};
+        this.tlsSessionStore = undefined;
         this._partialResponse = "";
+        clearTimeout(this._controlDeadline);
         if (this._socket) {
             const newSocketUpgradesExisting = socket.localPort === this._socket.localPort;
             if (newSocketUpgradesExisting) {
@@ -8682,6 +8740,9 @@ class FTPContext {
             socket.on("close", hadError => { if (!hadError)
                 this.closeWithError(new Error("Server closed connection unexpectedly.")); });
             this._setupDefaultErrorHandlers(socket, "control socket");
+            if (socket instanceof tls_1.TLSSocket) {
+                socket.on("session", session => { this.tlsSessionStore = session; });
+            }
         }
         this._socket = socket;
     }
@@ -8726,14 +8787,18 @@ class FTPContext {
      * Send an FTP command without waiting for or handling the result.
      */
     send(command) {
-        // Reject control character injection attempts.
-        if (/[\r\n\0]/.test(command)) {
-            throw new Error(`Invalid command: Contains control characters. (${command})`);
-        }
         const containsPassword = command.startsWith("PASS");
-        const message = containsPassword ? "> PASS ###" : `> ${command}`;
-        this.log(message);
-        this._socket.write(command + "\r\n", this.encoding);
+        const description = containsPassword ? "PASS ###" : command;
+        const commandBytes = Buffer.from(command, this.encoding);
+        // Also check the encoded bytes, some encodings truncate other characters to control characters.
+        // UTF-16 doesn't, but its bytes regularly contain these values as one half of a character.
+        const hasControlBytes = !isUTF16(this.encoding) && commandBytes.some(byte => byte === 0x0D || byte === 0x0A || byte === 0x00);
+        if (/[\r\n\0]/.test(command) || hasControlBytes) {
+            throw new Error(`Invalid command: Contains control characters. (${description})`);
+        }
+        this.log(`> ${description}`);
+        // Write the bytes that have been checked instead of encoding the command again.
+        this._socket.write(Buffer.concat([commandBytes, Buffer.from("\r\n", this.encoding)]));
     }
     /**
      * Send an FTP command and handle the first response. Use this if you have a simple
@@ -8763,16 +8828,27 @@ class FTPContext {
             // they called this method by mistake.
         }
         return new Promise((resolveTask, rejectTask) => {
+            // A task can only be settled once. A handler can still hold on to its resolver after
+            // that, for example because a stream reports an error late. By then the next task
+            // might be running already and stopping to track it would leave it without a response.
+            let settled = false;
+            const stopTrackingOnce = () => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                this._stopTrackingTask();
+            };
             this._task = {
                 stack: new Error().stack || "Unknown call stack",
                 responseHandler,
                 resolver: {
                     resolve: arg => {
-                        this._stopTrackingTask();
+                        stopTrackingOnce();
                         resolveTask(arg);
                     },
                     reject: err => {
-                        this._stopTrackingTask();
+                        stopTrackingOnce();
                         rejectTask(err);
                     }
                 }
@@ -8788,9 +8864,15 @@ class FTPContext {
             }
             // Only track control socket timeout during the lifecycle of a task. This avoids timeouts on idle sockets,
             // the default socket behaviour which is not expected by most users.
-            this.socket.setTimeout(this.timeout);
+            this._trackControlTimeout(true);
             if (command) {
-                this.send(command);
+                // Nothing has been sent if this fails, so the task can be rejected without closing the client.
+                try {
+                    this.send(command);
+                }
+                catch (err) {
+                    this._task.resolver.reject(err);
+                }
             }
         });
     }
@@ -8816,8 +8898,22 @@ class FTPContext {
      */
     _stopTrackingTask() {
         // Disable timeout on control socket if there is no task active.
-        this.socket.setTimeout(0);
+        this._trackControlTimeout(false);
         this._task = undefined;
+    }
+    /**
+     * Start or stop tracking timeouts on the control connection. The socket timeout only detects
+     * inactivity, a server could avoid it forever by sending something every now and then. That's
+     * why there is also a deadline that is not extended by incoming data.
+     *
+     * Internal use only, transfers use this to let the data connection track timeouts instead.
+     */
+    _trackControlTimeout(enabled) {
+        this.socket.setTimeout(enabled ? this.timeout : 0);
+        clearTimeout(this._controlDeadline);
+        this._controlDeadline = enabled ? (0, netUtils_1.startDeadline)(this.timeout, () => {
+            this.closeWithError(new Error("Timeout (control socket)"));
+        }) : undefined;
     }
     /**
      * Handle incoming data on the control socket. The chunk is going to be of type `string`
@@ -8832,9 +8928,16 @@ class FTPContext {
             return;
         }
         const completeResponse = this._partialResponse + chunk;
+        // Avoid parsing everything again for each of many small chunks.
+        if (!(0, parseControlResponse_1.canCompleteMessage)(completeResponse, this._partialResponse.length)) {
+            // Blank lines outside of a response have no meaning, don't let them add up on an idle connection.
+            this._partialResponse = /\S/.test(completeResponse) ? completeResponse : "";
+            return;
+        }
         const parsed = (0, parseControlResponse_1.parseControlResponse)(completeResponse);
-        // Remember any incomplete remainder.
-        this._partialResponse = parsed.rest;
+        // Remember any incomplete remainder. Keep the received text as it is if there is no message yet,
+        // lines dropped by the parser have to count towards the maximum size as well.
+        this._partialResponse = parsed.messages.length > 0 ? parsed.rest : completeResponse;
         // Each response group is passed along individually.
         for (const message of parsed.messages) {
             const code = parseInt(message.substr(0, 3), 10);
@@ -8849,8 +8952,17 @@ class FTPContext {
      * @protected
      */
     _passToHandler(response) {
-        if (this._task) {
-            this._task.responseHandler(response, this._task.resolver);
+        const task = this._task;
+        if (task) {
+            // Handlers run during socket events where nobody could catch an error. Report it to the
+            // task instead and close because the state of the session is unknown at this point.
+            try {
+                task.responseHandler(response, task.resolver);
+            }
+            catch (err) {
+                task.resolver.reject(err);
+                this.closeWithError(err);
+            }
         }
         // Errors other than FTPError always close the client. If there isn't an active task to handle the error,
         // the next one submitted will receive it using `_closingError`.
@@ -9050,6 +9162,117 @@ exports.StringWriter = StringWriter;
 
 /***/ }),
 
+/***/ 3892:
+/***/ ((__unused_webpack_module, exports) => {
+
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.TransferWatchdog = void 0;
+/** How long to wait between two checks of a transfer at most, in milliseconds. */
+const maxCheckIntervalMs = 500;
+/**
+ * How many checks a timeout is split into, at least. A transfer is only reported as stalled if
+ * every single one of them found the connection idle. Deciding on a single check would make brief
+ * moments where a transfer looks idle without being stalled matter, for example just after a
+ * destination signalled that it can accept data again but before the first bytes arrived.
+ *
+ * Splitting into n checks means such a moment has to last about (n-1)/n of the timeout to be
+ * mistaken for a stall, so the value matters much less than it being greater than one. It only
+ * has an effect on timeouts below `minChecksPerTimeout * maxCheckIntervalMs` anyway, longer ones
+ * are split into more checks by the interval limit alone.
+ */
+const minChecksPerTimeout = 4;
+/**
+ * Watches a data connection during a transfer and reports it as stalled if the server stopped
+ * making progress.
+ *
+ * This replaces a plain inactivity timeout on the data socket. Such a timeout can't tell apart
+ * "the server stopped sending" from "our own source or destination isn't ready yet". A slow local
+ * stream is not an error: A download piped into a decompressor, or an upload fed by a stream that
+ * computes its data, can legitimately leave the connection idle for minutes. Timing out on that
+ * kills a healthy transfer and truncates the data the destination already received.
+ *
+ * Only time spent waiting for the server counts towards the timeout, see `isWaitingForServer`.
+ */
+class TransferWatchdog {
+    constructor() {
+        this.timer = undefined;
+    }
+    /**
+     * Start watching a transfer. Calls `onStall` if the server hasn't made progress for
+     * `timeout` milliseconds, or for twice that if we made it wait ourselves before that.
+     * A timeout of 0 disables the watchdog.
+     */
+    start(socket, direction, timeout, onStall) {
+        this.stop();
+        if (timeout <= 0) {
+            return;
+        }
+        const intervalMs = Math.max(1, Math.min(Math.floor(timeout / minChecksPerTimeout), maxCheckIntervalMs));
+        let lastBytes = countBytes(socket);
+        let idleMs = 0;
+        let graceMs = 0;
+        this.timer = setInterval(() => {
+            const bytes = countBytes(socket);
+            const madeProgress = bytes !== lastBytes;
+            lastBytes = bytes;
+            if (!isWaitingForServer(socket, direction)) {
+                // We're the ones holding up the transfer. The server won't continue the moment
+                // we're ready again: our backpressure closed the receive window and it only
+                // learns that it reopened with its next probe, so grant that on top of timeout.
+                idleMs = 0;
+                graceMs = timeout;
+                return;
+            }
+            if (madeProgress) {
+                idleMs = 0;
+                graceMs = 0;
+                return;
+            }
+            // Count checks instead of measuring elapsed time: a blocked event loop delays our
+            // checks just as much as it delays reading from the socket, and that's not something
+            // the server should be blamed for.
+            idleMs += intervalMs;
+            if (idleMs >= timeout + graceMs) {
+                this.stop();
+                onStall();
+            }
+        }, intervalMs);
+        // Don't keep the process alive just to watch a transfer.
+        this.timer.unref();
+    }
+    /**
+     * Stop watching. Safe to call at any time, also if no transfer is being watched.
+     */
+    stop() {
+        if (this.timer) {
+            clearInterval(this.timer);
+            this.timer = undefined;
+        }
+    }
+}
+exports.TransferWatchdog = TransferWatchdog;
+function countBytes(socket) {
+    return socket.bytesRead + socket.bytesWritten;
+}
+/**
+ * Returns true if the transfer can only continue once the server acts. When downloading, that's
+ * the case as long as we're ready to receive: if the socket is paused, our destination applied
+ * backpressure and the server may well be waiting for us. When uploading, it's the case if we
+ * still have data queued that the server isn't accepting: an empty queue means we're waiting for
+ * our own source instead.
+ *
+ * `isPaused()` only reports backpressure for a socket that is being piped, which is what
+ * `downloadTo` in transfer.ts does. Should that ever change to reading the socket directly, e.g.
+ * by iterating over it, this would report a transfer as stalled while it's waiting for us.
+ */
+function isWaitingForServer(socket, direction) {
+    return direction === "download" ? !socket.isPaused() : socket.writableLength > 0;
+}
+
+
+/***/ }),
+
 /***/ 7382:
 /***/ (function(__unused_webpack_module, exports, __webpack_require__) {
 
@@ -9092,7 +9315,9 @@ Object.defineProperty(exports, "enterPassiveModeIPv6", ({ enumerable: true, get:
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.describeTLS = describeTLS;
 exports.describeAddress = describeAddress;
+exports.startDeadline = startDeadline;
 exports.upgradeSocket = upgradeSocket;
+exports.isLoopback = isLoopback;
 exports.ipIsPrivateV4Address = ipIsPrivateV4Address;
 const tls_1 = __webpack_require__(4756);
 /**
@@ -9115,14 +9340,26 @@ function describeAddress(socket) {
     return `${socket.remoteAddress}:${socket.remotePort}`;
 }
 /**
- * Upgrade a socket connection with TLS.
+ * Run an action after a timeout in milliseconds. Like for sockets, 0 means no timeout.
  */
-function upgradeSocket(socket, options) {
+function startDeadline(timeout, action) {
+    // Node would run the action immediately if the delay was above this maximum.
+    const maxDelay = 2 ** 31 - 1;
+    return timeout > 0 ? setTimeout(action, Math.min(timeout, maxDelay)) : undefined;
+}
+/**
+ * Upgrade a socket connection with TLS.
+ *
+ * @param timeout - Maximum time in milliseconds the TLS handshake can take. Use 0 for no timeout.
+ */
+function upgradeSocket(socket, options, timeout = 0) {
     return new Promise((resolve, reject) => {
         const tlsOptions = Object.assign({}, options, {
             socket
         });
+        let deadline = undefined;
         const tlsSocket = (0, tls_1.connect)(tlsOptions, () => {
+            clearTimeout(deadline);
             const expectCertificate = tlsOptions.rejectUnauthorized !== false;
             if (expectCertificate && !tlsSocket.authorized) {
                 reject(tlsSocket.authorizationError);
@@ -9133,9 +9370,19 @@ function upgradeSocket(socket, options) {
                 resolve(tlsSocket);
             }
         }).once("error", error => {
+            clearTimeout(deadline);
             reject(error);
         });
+        deadline = startDeadline(timeout, () => {
+            tlsSocket.destroy(new Error("Timeout (control socket)"));
+        });
     });
+}
+/**
+ * Returns true if an IP address is a loopback address.
+ */
+function isLoopback(ip) {
+    return ip === "::1" || ip.startsWith("127.");
 }
 /**
  * Returns true if an IP is a private address according to https://tools.ietf.org/html/rfc1918#section-3.
@@ -9164,6 +9411,7 @@ function ipIsPrivateV4Address(ip = "") {
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseControlResponse = parseControlResponse;
+exports.canCompleteMessage = canCompleteMessage;
 exports.isSingleLine = isSingleLine;
 exports.isMultiline = isMultiline;
 exports.positiveCompletion = positiveCompletion;
@@ -9205,6 +9453,14 @@ function parseControlResponse(text) {
     // The last group might not have been closed, report it as a rest.
     const rest = tokenRegex ? lines.slice(startAt).join(LF) + LF : "";
     return { messages, rest };
+}
+/**
+ * Quick check if text added at a position could complete a message. This is only possible if the
+ * line it has been added to or a line after it starts with a response code. Can be a false positive.
+ */
+function canCompleteMessage(text, addedAt) {
+    const lineStart = text.slice(0, addedAt).lastIndexOf(LF) + 1;
+    return /^\d\d\d(?:$| )/m.test(text.slice(lineStart));
 }
 function isSingleLine(line) {
     return /^\d\d\d(?:$| )/.test(line);
@@ -9331,8 +9587,13 @@ const FileInfo_1 = __webpack_require__(7666);
  * under the Apache 2.0 license. It has been simplified and rewritten to better fit the Javascript language.
  *
  * https://github.com/apache/commons-net/blob/master/src/main/java/org/apache/commons/net/ftp/parser/NTFTPEntryParser.java
+ *
+ * Keep this expression anchored: without it a line that can't be parsed is retried at every position,
+ * and as the expression starts with `\S+` each attempt is itself linear in the length of the line. A
+ * single long line without whitespace would cost O(n²), which a server could use to block the event loop.
  */
-const RE_LINE = new RegExp("(\\S+)\\s+(\\S+)\\s+" // MM-dd-yy whitespace hh:mma|kk:mm swallow trailing spaces
+const RE_LINE = new RegExp("^\\s*" // anchor, `testLine` below is even stricter about this
+    + "(\\S+)\\s+(\\S+)\\s+" // MM-dd-yy whitespace hh:mma|kk:mm swallow trailing spaces
     + "(?:(<DIR>)|([0-9]+))\\s+" // <DIR> or ddddd swallow trailing spaces
     + "(\\S.*)" // First non-space followed by rest of line (name)
 );
@@ -9493,9 +9754,12 @@ function splitStringOnce(str, delimiter) {
  *
  * - Example 1: `size=15227;type=dir;perm=el;modify=20190419065730; test one`
  * - Example 2: ` file name` (leading space)
+ *
+ * Keep `=` out of the fact name: if both sides of the first `=` could contain it, a long line of `=`
+ * without `;` would be retried at every split point, costing O(n²) and blocking the event loop.
  */
 function testLine(line) {
-    return /^\S+=\S+;/.test(line) || line.startsWith(" ");
+    return /^[^\s=]+=\S+;/.test(line) || line.startsWith(" ");
 }
 /**
  * Parse single line as MLSD listing, see specification at https://tools.ietf.org/html/rfc3659#section-7.
@@ -9512,11 +9776,12 @@ function parseLine(line) {
         if (!factValue) {
             continue;
         }
-        const factHandler = factHandlersByName[factName.toLowerCase()];
-        if (!factHandler) {
+        // The fact name comes from the server, only accept own keys and not ones like `__proto__`.
+        const key = factName.toLowerCase();
+        if (!Object.prototype.hasOwnProperty.call(factHandlersByName, key)) {
             continue;
         }
-        const result = factHandler(factValue, info);
+        const result = factHandlersByName[key](factValue, info);
         if (result === 2 /* FactHandlerResult.IgnoreFile */) {
             return undefined;
         }
@@ -9611,14 +9876,19 @@ const JA_YEAR = "\u5e74";
  *    Note: local listings on MacOSX also use '@'
  *    this is not allowed for here as does not appear to be shown by FTP servers
  *    {@code @}   file has extended attributes
+ *
+ * Keep this expression anchored and both name quantifiers bounded: spaces are allowed in the owner and
+ * group name, so an unbounded pair of them makes a line that can't be parsed cost O(n²) in its length,
+ * which a server could use to block the event loop.
  */
-const RE_LINE = new RegExp("([bcdelfmpSs-])" // file type
+const RE_LINE = new RegExp("^[\\s\\d]*" // anchor, skipping an inode/block count as reported by `ls -i` or `ls -s`
+    + "([bcdelfmpSs-])" // file type
     + "(((r|-)(w|-)([xsStTL-]))((r|-)(w|-)([xsStTL-]))((r|-)(w|-)([xsStTL-]?)))\\+?" // permissions
     + "\\s*" // separator TODO why allow it to be omitted??
     + "(\\d+)" // link count
     + "\\s+" // separator
-    + "(?:(\\S+(?:\\s\\S+)*?)\\s+)?" // owner name (optional spaces)
-    + "(?:(\\S+(?:\\s\\S+)*)\\s+)?" // group name (optional spaces)
+    + "(?:(\\S+(?:\\s\\S+){0,7}?)\\s+)?" // owner name (bounded, may contain spaces)
+    + "(?:(\\S+(?:\\s\\S+){0,7})\\s+)?" // group name (bounded, may contain spaces)
     + "(\\d+(?:,\\s*\\d+)?)" // size or n,m
     + "\\s+" // separator
     /**
@@ -9732,6 +10002,65 @@ function parseMode(r, w, x) {
 
 /***/ }),
 
+/***/ 3680:
+/***/ (function(__unused_webpack_module, exports, __webpack_require__) {
+
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.isSafePathName = isSafePathName;
+const path = __importStar(__webpack_require__(6928));
+/**
+ * Returns true if a name from a directory listing can only refer to an entry directly inside a
+ * local directory when joined with its path.
+ */
+function isSafePathName(name, localPath = path) {
+    if (!name || name === "." || name === ".." || name.includes("/")) {
+        return false;
+    }
+    if (localPath.sep === "\\") {
+        // Windows also separates with "\", reads ":" as a drive (older Node joins "." and "C:" to
+        // "C:", see CVE-2025-23084) and ignores trailing dots and spaces, so ".. " acts like "..".
+        return !/[\\:]/.test(name) && !/^[. ]+$/.test(name);
+    }
+    return true;
+}
+
+
+/***/ }),
+
 /***/ 5115:
 /***/ ((__unused_webpack_module, exports, __webpack_require__) => {
 
@@ -9745,9 +10074,10 @@ exports.parsePasvResponse = parsePasvResponse;
 exports.connectForPassiveTransfer = connectForPassiveTransfer;
 exports.uploadFrom = uploadFrom;
 exports.downloadTo = downloadTo;
-const netUtils_1 = __webpack_require__(6156);
 const stream_1 = __webpack_require__(2203);
 const tls_1 = __webpack_require__(4756);
+const TransferWatchdog_1 = __webpack_require__(3892);
+const netUtils_1 = __webpack_require__(6156);
 const parseControlResponse_1 = __webpack_require__(5931);
 /**
  * Prepare a data socket using passive mode over IPv6.
@@ -9802,9 +10132,11 @@ async function enterPassiveModeIPv4(ftp) {
     return res;
 }
 /**
- * Prepare a data socket using passive mode over IPv4. Ignore the IP provided by the PASV response,
- * and use the control host IP. This is the same behaviour as with the more modern variant EPSV. Use
- * this to fix issues around NAT or provide more security by preventing FTP bounce attacks.
+ * Prepare a data socket using passive mode over IPv4.
+ *
+ * Will throw an error if the IP provided by the PASV response doesn't match the one of the control connection.
+ * The error will contain detailed information. This is done to provide more security by preventing FTP bounce
+ * attacks.
  */
 async function enterPassiveModeIPv4_forceControlHostIP(ftp) {
     const res = await ftp.request("PASV");
@@ -9816,7 +10148,15 @@ async function enterPassiveModeIPv4_forceControlHostIP(ftp) {
     if (controlHost === undefined) {
         throw new Error("Control socket is disconnected, can't get remote address.");
     }
-    await connectForPassiveTransfer(controlHost, target.port, ftp);
+    // Strip IPv4-mapped IPv6 prefix (e.g. "::ffff:1.2.3.4" → "1.2.3.4") so the
+    // comparison works regardless of whether the OS uses a dual-stack socket.
+    const normalizedControlHost = controlHost.replace(/^::ffff:/i, "");
+    const hostsAreCompatible = normalizedControlHost === target.host
+        || ((0, netUtils_1.isLoopback)(normalizedControlHost) && (0, netUtils_1.isLoopback)(target.host));
+    if (!hostsAreCompatible) {
+        throw new Error(`PASV returned another host (${target.host}) for data transfer that you have connected to (${controlHost}). Even though the FTP protocol allows this, basic-ftp disables this feature by default for security reasons. If you do need this feature, instantiate the Client with the optional paramter "allowSeparateTransferHost: true". See the README documentation for more information.`);
+    }
+    await connectForPassiveTransfer(normalizedControlHost, target.port, ftp);
     return res;
 }
 /**
@@ -9824,7 +10164,9 @@ async function enterPassiveModeIPv4_forceControlHostIP(ftp) {
  */
 function parsePasvResponse(message) {
     // Get host and port from PASV response, e.g. "227 Entering Passive Mode (192,168,1,100,10,229)"
-    const groups = message.match(/([-\d]+,[-\d]+,[-\d]+,[-\d]+),([-\d]+),([-\d]+)/);
+    // Only start a match at the beginning of a number: retrying at every digit of a long number
+    // without commas would cost O(n²), which a server could use to block the event loop.
+    const groups = message.match(/(?<![-\d])([-\d]+,[-\d]+,[-\d]+,[-\d]+),([-\d]+),([-\d]+)/);
     if (groups === null || groups.length !== 4) {
         throw new Error(`Can't parse response to 'PASV': ${message}`);
     }
@@ -9835,7 +10177,8 @@ function parsePasvResponse(message) {
 }
 function connectForPassiveTransfer(host, port, ftp) {
     return new Promise((resolve, reject) => {
-        let socket = ftp._newSocket();
+        const rawSocket = ftp._newSocket();
+        let socket = rawSocket;
         const handleConnErr = function (err) {
             err.message = "Can't open data connection in passive mode: " + err.message;
             reject(err);
@@ -9848,16 +10191,22 @@ function connectForPassiveTransfer(host, port, ftp) {
         socket.on("error", handleConnErr);
         socket.on("timeout", handleTimeout);
         socket.connect({ port, host, family: ftp.ipFamily }, () => {
+            var _a;
             if (ftp.socket instanceof tls_1.TLSSocket) {
-                socket = (0, tls_1.connect)(Object.assign({}, ftp.tlsOptions, {
-                    socket,
+                const tlsSocket = (0, tls_1.connect)(Object.assign({}, ftp.tlsOptions, {
+                    socket: rawSocket,
                     // Reuse the TLS session negotiated earlier when the control connection
                     // was upgraded. Servers expect this because it provides additional
                     // security: If a completely new session would be negotiated, a hacker
                     // could guess the port and connect to the new data connection before we do
                     // by just starting his/her own TLS session.
-                    session: ftp.socket.getSession()
+                    session: (_a = ftp.tlsSessionStore) !== null && _a !== void 0 ? _a : ftp.socket.getSession()
                 }));
+                // When the server issues a new session ticket after this data connection's
+                // TLS handshake (TLS 1.3 single-use tickets), capture it so the next data
+                // connection can present a fresh ticket and resume successfully.
+                tlsSocket.on("session", session => { ftp.tlsSessionStore = session; });
+                socket = tlsSocket;
                 // It's the responsibility of the transfer task to wait until the
                 // TLS socket issued the event 'secureConnect'. We can't do this
                 // here because some servers will start upgrading after the
@@ -9866,6 +10215,11 @@ function connectForPassiveTransfer(host, port, ftp) {
                 // is ready. But for upload this has to be taken into account,
                 // see the details in the upload() function below.
             }
+            // Disable the timeout that was guarding the connection attempt. This has to happen on
+            // the socket it was set on: when using TLS, `socket` is by now a wrapper around that
+            // socket, and a timeout left running underneath would destroy the data connection
+            // during a transfer that is idle for a legitimate reason.
+            rawSocket.setTimeout(0);
             // Let the FTPContext listen to errors from now on, remove local handler.
             socket.removeListener("error", handleConnErr);
             socket.removeListener("timeout", handleTimeout);
@@ -9891,6 +10245,8 @@ class TransferResolver {
         this.progress = progress;
         this.response = undefined;
         this.dataTransferDone = false;
+        this.taskSettled = false;
+        this.watchdog = new TransferWatchdog_1.TransferWatchdog();
     }
     /**
      * Mark the beginning of a transfer.
@@ -9899,30 +10255,36 @@ class TransferResolver {
      * @param type - Type of transfer, usually "upload" or "download".
      */
     onDataStart(name, type) {
-        // Let the data socket be in charge of tracking timeouts during transfer.
+        // Let the data connection be in charge of tracking timeouts during transfer.
         // The control socket sits idle during this time anyway and might provoke
         // a timeout unnecessarily. The control connection will take care
         // of timeouts again once data transfer is complete or failed.
         if (this.ftp.dataSocket === undefined) {
             throw new Error("Data transfer should start but there is no data connection.");
         }
-        this.ftp.socket.setTimeout(0);
-        this.ftp.dataSocket.setTimeout(this.ftp.timeout);
+        this.ftp._trackControlTimeout(false);
+        // An inactivity timeout on the data socket would also fire while a slow local source or
+        // destination is holding up an otherwise healthy transfer. Watch the transfer instead.
+        this.ftp.dataSocket.setTimeout(0);
+        this.watchdog.start(this.ftp.dataSocket, type === "upload" ? "upload" : "download", this.ftp.timeout, () => {
+            this.ftp.closeWithError(new Error("Timeout (data socket)"));
+        });
         this.progress.start(this.ftp.dataSocket, name, type);
     }
     /**
      * The data connection has finished the transfer.
      */
     onDataDone(task) {
+        if (this.taskSettled) {
+            return;
+        }
+        this.watchdog.stop();
         this.progress.updateAndStop();
         // Hand-over timeout tracking back to the control connection. It's possible that
         // we don't receive the response over the control connection that the transfer is
         // done. In this case, we want to correctly associate the resulting timeout with
         // the control connection.
-        this.ftp.socket.setTimeout(this.ftp.timeout);
-        if (this.ftp.dataSocket) {
-            this.ftp.dataSocket.setTimeout(0);
-        }
+        this.ftp._trackControlTimeout(true);
         this.dataTransferDone = true;
         this.tryResolve(task);
     }
@@ -9937,8 +10299,17 @@ class TransferResolver {
      * An error has been reported and the task should be rejected.
      */
     onError(task, err) {
+        // A transfer can report a problem more than once, e.g. when the server sends an error
+        // response and the stream of the data connection reports the resulting shutdown as an
+        // error as well. Only the first one decides the outcome, acting on a later one would
+        // interfere with whatever the client is doing by then.
+        if (this.taskSettled) {
+            return;
+        }
+        this.taskSettled = true;
+        this.watchdog.stop();
         this.progress.updateAndStop();
-        this.ftp.socket.setTimeout(this.ftp.timeout);
+        this.ftp._trackControlTimeout(true);
         this.ftp.dataSocket = undefined;
         task.reject(err);
     }
@@ -9955,6 +10326,7 @@ class TransferResolver {
         // To resolve, we need both control and data connection to report that the transfer is done.
         const canResolve = this.dataTransferDone && this.response !== undefined;
         if (canResolve) {
+            this.taskSettled = true;
             this.ftp.dataSocket = undefined;
             task.resolve(this.response);
         }
@@ -9963,11 +10335,21 @@ class TransferResolver {
 function uploadFrom(source, config) {
     const resolver = new TransferResolver(config.ftp, config.tracker);
     const fullCommand = `${config.command} ${config.remotePath}`;
+    // This handler runs for every reply that arrives while the task is active. RFC 959 lists
+    // "125" and "150" as alternatives, so a well-behaved server sends exactly one of them, but
+    // nothing here enforces that. Let only the first one start the transfer: piping the source
+    // into the data connection a second time writes parts of it twice and would silently
+    // corrupt the remote file.
+    let transferStarted = false;
     return config.ftp.handle(fullCommand, (res, task) => {
         if (res instanceof Error) {
             resolver.onError(task, res);
         }
         else if (res.code === 150 || res.code === 125) { // Ready to upload
+            if (transferStarted) {
+                return;
+            }
+            transferStarted = true;
             const dataSocket = config.ftp.dataSocket;
             if (!dataSocket) {
                 resolver.onError(task, new Error("Upload should begin but no data connection is available."));
@@ -10003,11 +10385,17 @@ function downloadTo(destination, config) {
         throw new Error("Download will be initiated but no data connection is available.");
     }
     const resolver = new TransferResolver(config.ftp, config.tracker);
+    // See the comment in uploadFrom(): only the first preliminary reply may start the transfer.
+    let transferStarted = false;
     return config.ftp.handle(config.command, (res, task) => {
         if (res instanceof Error) {
             resolver.onError(task, res);
         }
         else if (res.code === 150 || res.code === 125) { // Ready to download
+            if (transferStarted) {
+                return;
+            }
+            transferStarted = true;
             const dataSocket = config.ftp.dataSocket;
             if (!dataSocket) {
                 resolver.onError(task, new Error("Download should begin but no data connection is available."));
@@ -10015,6 +10403,10 @@ function downloadTo(destination, config) {
             }
             config.ftp.log(`Downloading from ${(0, netUtils_1.describeAddress)(dataSocket)} (${(0, netUtils_1.describeTLS)(dataSocket)})`);
             resolver.onDataStart(config.remotePath, config.type);
+            // Keep piping the data connection: TransferWatchdog recognizes a destination that
+            // can't keep up by the socket being paused, and only piping does that. Consuming the
+            // socket in another way, e.g. by iterating over it, makes the watchdog report a
+            // transfer as stalled while it's in fact waiting for us.
             (0, stream_1.pipeline)(dataSocket, destination, err => {
                 if (err) {
                     resolver.onError(task, err);
@@ -23044,23 +23436,95 @@ exports.AddressError = AddressError;
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.isInSubnet = isInSubnet;
+exports.isHostInSubnet = isHostInSubnet;
+exports.isGloballyReachable = isGloballyReachable;
+exports.offsetBigInt = offsetBigInt;
 exports.isCorrect = isCorrect;
 exports.prefixLengthFromMask = prefixLengthFromMask;
+exports.assertByteArray = assertByteArray;
 exports.numberToPaddedHex = numberToPaddedHex;
 exports.stringToPaddedHex = stringToPaddedHex;
 exports.testBit = testBit;
 const address_error_1 = __webpack_require__(8850);
+/**
+ * Returns whether this address's *network* is contained within `address`,
+ * i.e. whether every address this one can represent also falls inside
+ * `address`. A network wider than `address` is not contained in it, so
+ * `10.0.0.0/8` is not in `10.0.0.0/16`.
+ *
+ * To ask whether the address itself falls inside a range, ignoring any CIDR
+ * suffix it was written with, use {@link isHostInSubnet} instead. That is the
+ * question the special-use classifiers ask.
+ */
 function isInSubnet(address) {
     if (this.subnetMask < address.subnetMask) {
         return false;
     }
-    if (this.mask(address.subnetMask) === address.mask()) {
-        return true;
+    return isHostInSubnet.call(this, address);
+}
+/**
+ * Returns whether this address's host bits fall inside `address`, ignoring
+ * this address's own subnet mask.
+ *
+ * This is the primitive the special-use classifiers (`isLoopback`,
+ * `isPrivate`, `isLinkLocal`, `getType`, …) are built on: they answer a
+ * question about the address, so the answer must not change with the CIDR
+ * suffix the caller happened to write. Use this rather than
+ * {@link isInSubnet} when classifying a single address — notably when the
+ * address came from untrusted input and the result backs a trust-boundary
+ * decision such as an SSRF allow/deny filter.
+ *
+ * An address of one family is never inside a network of the other, so an
+ * `Address4` against an `Address6` (or the reverse) is `false`. To compare
+ * across families, convert first: `Address6.fromAddress4()`, `to4()`, or
+ * `toAddress4Nat64()`.
+ */
+function isHostInSubnet(address) {
+    // mask() is a bit string of the family's width, and the leading bits of a
+    // 32-bit string can coincide with those of a 128-bit one (a00::1 and
+    // 10.0.0.0/8 both mask to 00001010), so the widths must agree before the
+    // strings are compared.
+    if (this.binaryZeroPad().length !== address.binaryZeroPad().length) {
+        return false;
     }
-    return false;
+    return this.mask(address.subnetMask) === address.mask();
+}
+/**
+ * Returns whether the registry marks this address globally reachable: the
+ * answer of the most specific entry containing it that has one, or `true`
+ * when no entry contains it.
+ */
+function isGloballyReachable(entries) {
+    let best = null;
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (entry.reachable !== null &&
+            isHostInSubnet.call(this, entry.subnet) &&
+            (best === null || entry.subnet.subnetMask > best.subnet.subnetMask)) {
+            best = entry;
+        }
+    }
+    return best === null ? true : best.reachable;
+}
+/**
+ * Adds `n` to `value` and returns the result, throwing `AddressError` unless
+ * `n` is an integer and the result stays within `[0, 2**bits - 1]`.
+ */
+function offsetBigInt(value, n, bits, family) {
+    if (typeof n === 'number' && !Number.isSafeInteger(n)) {
+        throw new address_error_1.AddressError(`${family} offset must be an integer`);
+    }
+    if (typeof n !== 'number' && typeof n !== 'bigint') {
+        throw new address_error_1.AddressError(`${family} offset must be an integer`);
+    }
+    const result = value + BigInt(n);
+    if (result < BigInt(0) || result > (BigInt(1) << BigInt(bits)) - BigInt(1)) {
+        throw new address_error_1.AddressError(`${family} offset leaves the address space`);
+    }
+    return result;
 }
 function isCorrect(defaultBits) {
-    return function () {
+    return function isCorrectForm() {
         if (this.addressMinusSuffix !== this.correctForm()) {
             return false;
         }
@@ -23089,6 +23553,21 @@ function prefixLengthFromMask(value, totalBits) {
     }
     return firstZero;
 }
+/**
+ * Throws `AddressError` unless `bytes` holds exactly `byteCount` integers,
+ * each from `minimum` to 255. Pass a `minimum` of `-128` where signed bytes
+ * are accepted and folded to unsigned, and `0` where they are not.
+ */
+function assertByteArray(bytes, byteCount, family, minimum) {
+    if (bytes.length !== byteCount) {
+        throw new address_error_1.AddressError(`${family} addresses require exactly ${byteCount} bytes`);
+    }
+    for (let i = 0; i < bytes.length; i++) {
+        if (!Number.isInteger(bytes[i]) || bytes[i] < minimum || bytes[i] > 255) {
+            throw new address_error_1.AddressError(`All bytes must be integers between ${minimum} and 255`);
+        }
+    }
+}
 function numberToPaddedHex(number) {
     return number.toString(16).padStart(2, '0');
 }
@@ -23101,10 +23580,10 @@ function stringToPaddedHex(numberString) {
  */
 function testBit(binaryValue, position) {
     const { length } = binaryValue;
-    if (position > length) {
+    if (position >= length) {
         return false;
     }
-    const positionInString = length - position;
+    const positionInString = length - position - 1;
     return binaryValue.substring(positionInString, positionInString + 1) === '1';
 }
 //# sourceMappingURL=common.js.map
@@ -23192,6 +23671,7 @@ const isCorrect4 = common.isCorrect(constants.BITS);
  */
 class Address4 {
     constructor(address) {
+        this.addressMinusSuffix = '';
         this.groups = constants.GROUPS;
         this.parsedAddress = [];
         this.parsedSubnet = '';
@@ -23204,10 +23684,23 @@ class Address4 {
          */
         this.isCorrect = isCorrect4;
         /**
-         * Returns true if the given address is in the subnet of the current address
+         * Returns true if the given address is in the subnet of the current address.
+         * An `Address6` is never in the subnet of an `Address4`; convert with
+         * `to4()` or `Address6.fromAddress4()` to compare across families.
          * @returns {boolean}
          */
         this.isInSubnet = common.isInSubnet;
+        /**
+         * Returns true if this address's host bits fall inside the given subnet,
+         * ignoring this address's own subnet mask. Prefer this over `isInSubnet`
+         * when classifying a single address, so the answer doesn't change with the
+         * CIDR suffix the caller happened to write — notably when the address came
+         * from untrusted input and the result backs a trust-boundary decision.
+         * An `Address6` is never in the subnet of an `Address4`; convert with
+         * `to4()` or `Address6.fromAddress4()` to compare across families.
+         * @returns {boolean}
+         */
+        this.isHostInSubnet = common.isHostInSubnet;
         this.address = address;
         const subnet = constants.RE_SUBNET_STRING.exec(address);
         if (subnet) {
@@ -23218,6 +23711,13 @@ class Address4 {
                 throw new address_error_1.AddressError('Invalid subnet mask.');
             }
             address = address.replace(constants.RE_SUBNET_STRING, '');
+        }
+        // Four three-digit octets and three dots: the longest well-formed address
+        // is 15 characters. Longer input is rejected before parsing, as Address6
+        // does at its own limit.
+        const longest = constants.GROUPS * 4 - 1;
+        if (address.length > longest) {
+            throw new address_error_1.AddressError(`IPv4 addresses are at most ${longest} characters.`);
         }
         this.addressMinusSuffix = address;
         this.parsedAddress = this.parse(address);
@@ -23235,7 +23735,7 @@ class Address4 {
             new Address4(address);
             return true;
         }
-        catch (e) {
+        catch {
             return false;
         }
     }
@@ -23247,6 +23747,11 @@ class Address4 {
      */
     parse(address) {
         const groups = address.split('.');
+        // Checked before the general match so the error names the actual problem.
+        // Address6 rejects the same notation on its v4-in-v6 path.
+        if (groups.some((group) => /^0\d/.test(group))) {
+            throw new address_error_1.AddressError("IPv4 addresses can't have leading zeroes.");
+        }
         if (!address.match(constants.RE_ADDRESS)) {
             throw new address_error_1.AddressError('Invalid IPv4 address.');
         }
@@ -23285,7 +23790,6 @@ class Address4 {
     static fromAddressAndWildcardMask(address, wildcardMask) {
         const wildcard = new Address4(wildcardMask).bigInt();
         const allOnes = (BigInt(1) << BigInt(constants.BITS)) - BigInt(1);
-        // eslint-disable-next-line no-bitwise
         const mask = wildcard ^ allOnes;
         const bits = common.prefixLengthFromMask(mask, constants.BITS);
         return new Address4(`${address}/${bits}`);
@@ -23356,16 +23860,27 @@ class Address4 {
         return Address4.fromHex(integer.toString(16).padStart(8, '0'));
     }
     /**
-     * Return an address from in-addr.arpa form
+     * Return an address from in-addr.arpa form: the four octets reversed, with
+     * or without the `.in-addr.arpa` suffix and root dot, in any case. Throws
+     * `AddressError` unless the reversed labels form a valid IPv4 address, so
+     * `fromArpa(x.reverseForm())` round-trips {@link reverseForm}.
      * @param {string} arpaFormAddress - an 'in-addr.arpa' form ipv4 address
      * @returns {Adress4}
      * @example
-     * var address = Address4.fromArpa(42.2.0.192.in-addr.arpa.)
+     * var address = Address4.fromArpa('42.2.0.192.in-addr.arpa.')
      * address.correctForm(); // '192.0.2.42'
      */
     static fromArpa(arpaFormAddress) {
-        // remove ending ".in-addr.arpa." or just "."
-        const leader = arpaFormAddress.replace(/(\.in-addr\.arpa)?\.$/, '');
+        // A 15-character address, a "/32" prefix length and ".in-addr.arpa.": the
+        // longest name is 32 characters. Longer input is rejected before its
+        // labels are split, as the constructor does at its own limit.
+        const longest = constants.GROUPS * 4 - 1 + '/32'.length + '.in-addr.arpa.'.length;
+        if (arpaFormAddress.length > longest) {
+            throw new address_error_1.AddressError(`in-addr.arpa names are at most ${longest} characters.`);
+        }
+        // remove an ending ".in-addr.arpa", in any case and with or without the
+        // root dot, as Address6.fromArpa does for ".ip6.arpa"
+        const leader = arpaFormAddress.replace(/(\.in-addr\.arpa)?\.?$/i, '');
         const address = leader.split('.').reverse().join('.');
         return new Address4(address);
     }
@@ -23429,6 +23944,33 @@ class Address4 {
         return Address4.fromBigInt(this._startAddress() + adjust);
     }
     /**
+     * Returns the address `n` addresses after this one (or before, when `n` is
+     * negative), keeping this address's subnet mask. Throws `AddressError` when
+     * the result would fall outside the IPv4 address space or `n` is not an
+     * integer.
+     * @param {number | bigint} n
+     * @returns {Address4}
+     * @example
+     * new Address4('10.0.0.0/24').offset(1).correctForm(); // '10.0.0.1'
+     */
+    offset(n) {
+        return Address4.fromBigInt(common.offsetBigInt(this.bigInt(), n, constants.BITS, 'IPv4')).withSubnetMask(this.subnetMask);
+    }
+    /**
+     * Returns the network that follows this address's network: the address after
+     * {@link endAddress}, with the same subnet mask. Throws `AddressError` when
+     * this network is the last one in the address space.
+     * @returns {Address4}
+     * @example
+     * new Address4('10.0.0.0/24').nextNetwork().networkForm(); // '10.0.1.0/24'
+     */
+    nextNetwork() {
+        return Address4.fromBigInt(common.offsetBigInt(this._endAddress(), 1, constants.BITS, 'IPv4')).withSubnetMask(this.subnetMask);
+    }
+    withSubnetMask(subnetMask) {
+        return new Address4(`${this.correctForm()}/${subnetMask}`);
+    }
+    /**
      * Helper function getting end address.
      * @returns {bigint}
      */
@@ -23485,32 +24027,32 @@ class Address4 {
      * @returns {Address4}
      */
     static fromBigInt(bigInt) {
-        if (bigInt < 0n || bigInt > 0xffffffffn) {
+        if (bigInt < BigInt(0) || bigInt > BigInt(0xffffffff)) {
             throw new address_error_1.AddressError('IPv4 BigInt must be in the range 0 to 2**32 - 1');
         }
         return Address4.fromHex(bigInt.toString(16).padStart(8, '0'));
     }
     /**
-     * Convert a byte array to an Address4 object.
+     * Convert a byte array to an Address4 object. Throws `AddressError` unless
+     * given exactly 4 integers from 0 to 255. Signed bytes are rejected, so
+     * this differs from `Address6.fromByteArray`, which folds them; the two
+     * contracts converge on this stricter form in the next major version.
      *
      * To convert from a Node.js `Buffer`, spread it: `Address4.fromByteArray([...buf])`.
      * @param {Array<number>} bytes - an array of 4 bytes (0-255)
      * @returns {Address4}
      */
     static fromByteArray(bytes) {
-        if (bytes.length !== 4) {
-            throw new address_error_1.AddressError('IPv4 addresses require exactly 4 bytes');
-        }
-        // Validate that all bytes are within valid range (0-255)
-        for (let i = 0; i < bytes.length; i++) {
-            if (!Number.isInteger(bytes[i]) || bytes[i] < 0 || bytes[i] > 255) {
-                throw new address_error_1.AddressError('All bytes must be integers between 0 and 255');
-            }
-        }
+        common.assertByteArray(bytes, 4, 'IPv4', 0);
         return this.fromUnsignedByteArray(bytes);
     }
     /**
-     * Convert an unsigned byte array to an Address4 object
+     * Convert an unsigned byte array to an Address4 object. Throws
+     * `AddressError` unless given exactly 4 bytes, and rejects values outside
+     * 0 to 255 when parsing the resulting address.
+     *
+     * To convert from a Node.js `Buffer`, spread it:
+     * `Address4.fromUnsignedByteArray([...buf])`.
      * @param {Array<number>} bytes - an array of 4 unsigned bytes (0-255)
      * @returns {Address4}
      */
@@ -23540,7 +24082,8 @@ class Address4 {
         return this.binaryZeroPad().slice(start, end);
     }
     /**
-     * Return the reversed ip6.arpa form of the address
+     * Return the reversed in-addr.arpa form of the address, e.g.
+     * `42.2.0.192.in-addr.arpa.` for `192.0.2.42`.
      * @param {Object} options
      * @param {boolean} options.omitSuffix - omit the "in-addr.arpa" suffix
      * @returns {String}
@@ -23560,49 +24103,86 @@ class Address4 {
      * @returns {boolean}
      */
     isMulticast() {
-        return this.isInSubnet(MULTICAST_V4);
+        return this.isHostInSubnet(MULTICAST_V4);
     }
     /**
      * Returns true if the address is in one of the [RFC 1918](https://datatracker.ietf.org/doc/html/rfc1918) private address ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
      * @returns {boolean}
      */
     isPrivate() {
-        return PRIVATE_V4.some((subnet) => this.isInSubnet(subnet));
+        return PRIVATE_V4.some((subnet) => this.isHostInSubnet(subnet));
     }
     /**
      * Returns true if the address is in the loopback range `127.0.0.0/8` ([RFC 1122](https://datatracker.ietf.org/doc/html/rfc1122)).
      * @returns {boolean}
      */
     isLoopback() {
-        return this.isInSubnet(LOOPBACK_V4);
+        return this.isHostInSubnet(LOOPBACK_V4);
     }
     /**
      * Returns true if the address is in the link-local range `169.254.0.0/16` ([RFC 3927](https://datatracker.ietf.org/doc/html/rfc3927)).
      * @returns {boolean}
      */
     isLinkLocal() {
-        return this.isInSubnet(LINK_LOCAL_V4);
+        return this.isHostInSubnet(LINK_LOCAL_V4);
     }
     /**
      * Returns true if the address is the unspecified address `0.0.0.0`.
      * @returns {boolean}
      */
     isUnspecified() {
-        return this.isInSubnet(UNSPECIFIED_V4);
+        return this.isHostInSubnet(UNSPECIFIED_V4);
     }
     /**
      * Returns true if the address is the limited broadcast address `255.255.255.255` ([RFC 919](https://datatracker.ietf.org/doc/html/rfc919)).
      * @returns {boolean}
      */
     isBroadcast() {
-        return this.isInSubnet(BROADCAST_V4);
+        return this.isHostInSubnet(BROADCAST_V4);
     }
     /**
      * Returns true if the address is in the carrier-grade NAT range `100.64.0.0/10` ([RFC 6598](https://datatracker.ietf.org/doc/html/rfc6598)).
      * @returns {boolean}
      */
     isCGNAT() {
-        return this.isInSubnet(CGNAT_V4);
+        return this.isHostInSubnet(CGNAT_V4);
+    }
+    /**
+     * Returns true if the address is in one of the documentation ranges
+     * `192.0.2.0/24`, `198.51.100.0/24`, or `203.0.113.0/24` ([RFC 5737](https://datatracker.ietf.org/doc/html/rfc5737)).
+     * @returns {boolean}
+     */
+    isDocumentation() {
+        return DOCUMENTATION_V4.some((subnet) => this.isHostInSubnet(subnet));
+    }
+    /**
+     * Returns true if the address is in the benchmarking range `198.18.0.0/15` ([RFC 2544](https://datatracker.ietf.org/doc/html/rfc2544)).
+     * @returns {boolean}
+     */
+    isBenchmarking() {
+        return this.isHostInSubnet(BENCHMARKING_V4);
+    }
+    /**
+     * Returns true if the address is in the reserved range `240.0.0.0/4` ([RFC 1112](https://datatracker.ietf.org/doc/html/rfc1112)),
+     * which includes the limited broadcast address.
+     * @returns {boolean}
+     */
+    isReserved() {
+        return this.isHostInSubnet(RESERVED_V4);
+    }
+    /**
+     * Returns true if the address is globally reachable: not multicast, and not
+     * in any block the [IANA IPv4 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv4-special-registry/)
+     * marks as not globally reachable. That covers everything the individual
+     * classifiers name (private, loopback, link-local, CGNAT, unspecified,
+     * broadcast, documentation, benchmarking, reserved) and the blocks they do
+     * not, such as `0.0.0.0/8` and the IETF protocol assignments in
+     * `192.0.0.0/24`. This is the single predicate to use where a request must
+     * not reach an internal or special-purpose destination; see SECURITY.md.
+     * @returns {boolean}
+     */
+    isGlobal() {
+        return !this.isMulticast() && common.isGloballyReachable.call(this, SPECIAL_PURPOSE_V4);
     }
     /**
      * Returns a zero-padded base-2 string representation of the address
@@ -23615,12 +24195,17 @@ class Address4 {
         return this._binaryZeroPad;
     }
     /**
-     * Groups an IPv4 address for inclusion at the end of an IPv6 address
+     * Groups an IPv4 address for inclusion at the end of an IPv6 address.
+     *
+     * Returns an HTML fragment: each half of the address is wrapped in a
+     * `<span>` carrying the group classes an address-inspector UI hovers on.
+     * The address content is HTML-escaped; anything you concatenate around it
+     * is your responsibility.
      * @returns {String}
      */
     groupForV6() {
         const segments = this.parsedAddress;
-        return this.address.replace(constants.RE_ADDRESS, `<span class="hover-group group-v4 group-6">${segments
+        return this.correctForm().replace(constants.RE_ADDRESS, `<span class="hover-group group-v4 group-6">${segments
             .slice(0, 2)
             .join('.')}</span>.<span class="hover-group group-v4 group-7">${segments
             .slice(2, 4)
@@ -23639,6 +24224,17 @@ const LINK_LOCAL_V4 = new Address4('169.254.0.0/16');
 const UNSPECIFIED_V4 = new Address4('0.0.0.0/32');
 const BROADCAST_V4 = new Address4('255.255.255.255/32');
 const CGNAT_V4 = new Address4('100.64.0.0/10');
+const DOCUMENTATION_V4 = [
+    new Address4('192.0.2.0/24'),
+    new Address4('198.51.100.0/24'),
+    new Address4('203.0.113.0/24'),
+];
+const BENCHMARKING_V4 = new Address4('198.18.0.0/15');
+const RESERVED_V4 = new Address4('240.0.0.0/4');
+const SPECIAL_PURPOSE_V4 = constants.SPECIAL_PURPOSE.map(([cidr, , reachable]) => ({
+    subnet: new Address4(cidr),
+    reachable,
+}));
 //# sourceMappingURL=ipv4.js.map
 
 /***/ }),
@@ -23721,7 +24317,6 @@ function paddedHex(octet) {
     return parseInt(octet, 16).toString(16).padStart(4, '0');
 }
 function unsignByte(b) {
-    // eslint-disable-next-line no-bitwise
     return b & 0xff;
 }
 /**
@@ -23741,10 +24336,23 @@ class Address6 {
         this.zone = '';
         // #region Attributes
         /**
-         * Returns true if the given address is in the subnet of the current address
+         * Returns true if the given address is in the subnet of the current address.
+         * An `Address4` is never in the subnet of an `Address6`; convert with
+         * `Address6.fromAddress4()` or `to4()` to compare across families.
          * @returns {boolean}
          */
         this.isInSubnet = common.isInSubnet;
+        /**
+         * Returns true if this address's host bits fall inside the given subnet,
+         * ignoring this address's own subnet mask. Prefer this over `isInSubnet`
+         * when classifying a single address, so the answer doesn't change with the
+         * CIDR suffix the caller happened to write — notably when the address came
+         * from untrusted input and the result backs a trust-boundary decision.
+         * An `Address4` is never in the subnet of an `Address6`; convert with
+         * `Address6.fromAddress4()` or `to4()` to compare across families.
+         * @returns {boolean}
+         */
+        this.isHostInSubnet = common.isHostInSubnet;
         /**
          * Returns true if the address is correct, false otherwise
          * @returns {boolean}
@@ -23769,13 +24377,29 @@ class Address6 {
             }
             address = address.replace(constants6.RE_SUBNET_STRING, '');
         }
-        else if (/\//.test(address)) {
+        // RE_SUBNET_STRING anchors on the end of the address, so it strips only
+        // the trailing suffix. A second one left behind (`::/0/1`) is malformed
+        // and must be rejected rather than parsed as an address group.
+        if (/\//.test(address)) {
             throw new address_error_1.AddressError('Invalid subnet mask.');
         }
-        const zone = constants6.RE_ZONE_STRING.exec(address);
-        if (zone) {
-            this.zone = zone[0];
-            address = address.replace(constants6.RE_ZONE_STRING, '');
+        // A zone runs from the first `%` to the end of the input and holds no line
+        // terminator. Finding it by index reads the input once, where matching
+        // RE_ZONE_STRING retries from every `%` that a line terminator disqualifies.
+        const zoneStart = address.indexOf('%');
+        if (zoneStart !== -1 && /^.*$/.test(address.slice(zoneStart))) {
+            this.zone = address.slice(zoneStart);
+            address = address.slice(0, zoneStart);
+        }
+        // The longest well-formed address is all but the last two groups written
+        // as four hex digits with their colons, then a 15-character dotted quad:
+        // 5 * (groups - 2) + 15, which is 45 for eight groups, the same line
+        // CPython's ipaddress module draws. Rejecting longer input here keeps the
+        // parse diagnostics, which wrap every offending character in a span,
+        // proportional to an address rather than to whatever was passed in.
+        const longest = this.groups * 5 + 5;
+        if (address.length > longest) {
+            throw new address_error_1.AddressError(`IPv6 addresses are at most ${longest} characters.`);
         }
         this.addressMinusSuffix = address;
         this.parsedAddress = this.parse(this.addressMinusSuffix);
@@ -23793,7 +24417,7 @@ class Address6 {
             new Address6(address);
             return true;
         }
-        catch (e) {
+        catch {
             return false;
         }
     }
@@ -23808,7 +24432,7 @@ class Address6 {
      * address.correctForm(); // '::e8:d4a5:1000'
      */
     static fromBigInt(bigInt) {
-        if (bigInt < 0n || bigInt > (1n << BigInt(constants6.BITS)) - 1n) {
+        if (bigInt < BigInt(0) || bigInt > (BigInt(1) << BigInt(constants6.BITS)) - BigInt(1)) {
             throw new address_error_1.AddressError('IPv6 BigInt must be in the range 0 to 2**128 - 1');
         }
         const hex = bigInt.toString(16).padStart(32, '0');
@@ -23829,46 +24453,36 @@ class Address6 {
      * addressAndPort.port; // 8080
      */
     static fromURL(url) {
+        var _a;
         let host;
         let port = null;
         let result;
+        let error;
+        // Remove the protocol prefix, if any
+        const stripped = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
         // If we have brackets parse them and find a port
-        if (url.indexOf('[') !== -1 && url.indexOf(']:') !== -1) {
-            result = constants6.RE_URL_WITH_PORT.exec(url);
+        if (stripped.indexOf('[') !== -1 && stripped.indexOf(']:') !== -1) {
+            error = 'failed to parse address with port';
+            result = constants6.RE_URL_WITH_PORT.exec(stripped);
             if (result === null) {
-                return {
-                    error: 'failed to parse address with port',
-                    address: null,
-                    port: null,
-                };
+                return { error, address: null, port: null };
             }
             host = result[1];
             port = result[2];
-            // If there's a URL extract the address
-        }
-        else if (url.indexOf('/') !== -1) {
-            // Remove the protocol prefix
-            url = url.replace(/^[a-z0-9]+:\/\//, '');
-            // Parse the address
-            result = constants6.RE_URL.exec(url);
-            if (result === null) {
-                return {
-                    error: 'failed to parse address from URL',
-                    address: null,
-                    port: null,
-                };
-            }
-            host = result[1];
-            // Otherwise just assign the URL to the host and let the library parse it
         }
         else {
-            host = url;
+            error = 'failed to parse address from URL';
+            result = constants6.RE_URL.exec(stripped);
+            if (result === null) {
+                return { error, address: null, port: null };
+            }
+            host = (_a = result[1]) !== null && _a !== void 0 ? _a : result[2];
         }
         // If there's a port convert it to an integer
         if (port) {
             port = parseInt(port, 10);
-            // squelch out of range ports
-            if (port < 0 || port > 65536) {
+            // squelch out of range ports (valid ports are 0-65535)
+            if (port < 0 || port > 65535) {
                 port = null;
             }
         }
@@ -23876,10 +24490,17 @@ class Address6 {
             // Standardize `undefined` to `null`
             port = null;
         }
-        return {
-            address: new Address6(host),
-            port,
-        };
+        // The URL character class is a superset of valid IPv6, so a host the
+        // regex accepted (an IPv4 literal, bare punctuation, too many groups)
+        // can still be rejected by the parser
+        let address;
+        try {
+            address = new Address6(host);
+        }
+        catch {
+            return { error, address: null, port: null };
+        }
+        return { address, port };
     }
     /**
      * Construct an `Address6` from an address and a hex subnet mask given as
@@ -23906,7 +24527,6 @@ class Address6 {
     static fromAddressAndWildcardMask(address, wildcardMask) {
         const wildcard = new Address6(wildcardMask).bigInt();
         const allOnes = (BigInt(1) << BigInt(constants6.BITS)) - BigInt(1);
-        // eslint-disable-next-line no-bitwise
         const mask = wildcard ^ allOnes;
         const bits = common.prefixLengthFromMask(mask, constants6.BITS);
         return new Address6(`${address}/${bits}`);
@@ -23980,28 +24600,32 @@ class Address6 {
         return new Address6(`::ffff:${address4.correctForm()}/${mask6}`);
     }
     /**
-     * Return an address from ip6.arpa form
+     * Return an address from ip6.arpa form. A full 32-nibble name gives a /128
+     * address; a shorter name, as used for a delegated reverse zone, gives the
+     * network it covers, with a subnet mask of four bits per nibble, so
+     * `fromArpa(x.reverseForm())` round-trips {@link reverseForm} for any prefix.
      * @param {string} arpaFormAddress - an 'ip6.arpa' form address
      * @returns {Adress6}
      * @example
      * var address = Address6.fromArpa(e.f.f.f.3.c.2.6.f.f.f.e.6.6.8.e.1.0.6.7.9.4.e.c.0.0.0.0.1.0.0.2.ip6.arpa.)
      * address.correctForm(); // '2001:0:ce49:7601:e866:efff:62c3:fffe'
+     * Address6.fromArpa('8.b.d.0.1.0.0.2.ip6.arpa.').networkForm(); // '2001:db8::/32'
      */
     static fromArpa(arpaFormAddress) {
-        // remove ending ".ip6.arpa." or just "."
-        let address = arpaFormAddress.replace(/(\.ip6\.arpa)?\.$/, '');
-        const semicolonAmount = 7;
-        // correct ip6.arpa form with ending removed will be 63 characters
-        if (address.length !== 63) {
+        // remove an ending ".ip6.arpa", in any case and with or without the root
+        // dot
+        const nibbles = arpaFormAddress.replace(/(\.ip6\.arpa)?\.?$/i, '');
+        if (!/^[0-9a-f](\.[0-9a-f]){0,31}$/i.test(nibbles)) {
             throw new address_error_1.AddressError("Invalid 'ip6.arpa' form.");
         }
-        const parts = address.split('.').reverse();
-        for (let i = semicolonAmount; i > 0; i--) {
-            const insertIndex = i * 4;
-            parts.splice(insertIndex, 0, ':');
+        const reversed = nibbles.split('.').reverse();
+        const subnetMask = reversed.length * 4;
+        const hex = reversed.join('').padEnd(32, '0');
+        const groups = [];
+        for (let i = 0; i < constants6.GROUPS; i++) {
+            groups.push(hex.slice(i * 4, (i + 1) * 4));
         }
-        address = parts.join('');
-        return new Address6(address);
+        return new Address6(`${groups.join(':')}/${subnetMask}`);
     }
     /**
      * Return the Microsoft UNC transcription of the address
@@ -24065,21 +24689,52 @@ class Address6 {
         return BigInt(`0b${this.mask() + '1'.repeat(constants6.BITS - this.subnetMask)}`);
     }
     /**
-     * The last address in the range given by this address' subnet
-     * Often referred to as the Broadcast
+     * The last address in the range given by this address's subnet. IPv6 has
+     * no broadcast address, so this is an ordinary assignable address (in a
+     * 64-bit-interface-identifier subnet it falls inside the reserved
+     * subnet-anycast block of [RFC 2526](https://datatracker.ietf.org/doc/html/rfc2526)).
      * @returns {Address6}
      */
     endAddress() {
         return Address6.fromBigInt(this._endAddress());
     }
     /**
-     * The last host address in the range given by this address's subnet ie
-     * the last address prior to the Broadcast Address
+     * The address one before {@link endAddress}. This is the IPv6 counterpart
+     * of the IPv4 method that skips the broadcast address; IPv6 has no broadcast,
+     * so it drops exactly one address and does not model the 128 reserved
+     * subnet-anycast identifiers of [RFC 2526](https://datatracker.ietf.org/doc/html/rfc2526).
      * @returns {Address6}
      */
     endAddressExclusive() {
         const adjust = BigInt('1');
         return Address6.fromBigInt(this._endAddress() - adjust);
+    }
+    /**
+     * Returns the address `n` addresses after this one (or before, when `n` is
+     * negative), keeping this address's subnet mask. Throws `AddressError` when
+     * the result would fall outside the IPv6 address space or `n` is not an
+     * integer.
+     * @param {number | bigint} n
+     * @returns {Address6}
+     * @example
+     * new Address6('2001:db8::/64').offset(1).correctForm(); // '2001:db8::1'
+     */
+    offset(n) {
+        return Address6.fromBigInt(common.offsetBigInt(this.bigInt(), n, constants6.BITS, 'IPv6')).withSubnetMask(this.subnetMask);
+    }
+    /**
+     * Returns the network that follows this address's network: the address after
+     * {@link endAddress}, with the same subnet mask. Throws `AddressError` when
+     * this network is the last one in the address space.
+     * @returns {Address6}
+     * @example
+     * new Address6('2001:db8::/64').nextNetwork().networkForm(); // '2001:db8:0:1::/64'
+     */
+    nextNetwork() {
+        return Address6.fromBigInt(common.offsetBigInt(this._endAddress(), 1, constants6.BITS, 'IPv6')).withSubnetMask(this.subnetMask);
+    }
+    withSubnetMask(subnetMask) {
+        return new Address6(`${this.correctForm()}/${subnetMask}`);
     }
     /**
      * The hex form of the subnet mask, e.g. `ffff:ffff:ffff:ffff::` for a
@@ -24135,17 +24790,19 @@ class Address6 {
         return 'Global';
     }
     /**
-     * Return the type of the address
+     * Return the type of the address. An address in no named range is
+     * `Global unicast` inside `2000::/3` and `Reserved` outside it, matching the
+     * [IANA IPv6 Address Space Registry](https://www.iana.org/assignments/ipv6-address-space/).
      * @returns {String}
      */
     getType() {
         for (let i = 0; i < TYPE_SUBNETS.length; i++) {
             const entry = TYPE_SUBNETS[i];
-            if (this.isInSubnet(entry[0])) {
+            if (this.isHostInSubnet(entry[0])) {
                 return entry[1];
             }
         }
-        return 'Global unicast';
+        return this.isHostInSubnet(GLOBAL_UNICAST_SUBNET) ? 'Global unicast' : 'Reserved';
     }
     /**
      * Return the bits in the given range as a BigInt
@@ -24283,20 +24940,27 @@ class Address6 {
         }
         const groups = address.split(':');
         const lastGroup = groups.slice(-1)[0];
+        // RE_ADDRESS rejects octets with a leading zero, so a dotted-quad tail is
+        // matched permissively first: that way this notation still gets its own
+        // message with the offending octet highlighted, rather than falling
+        // through as an unrecognized group.
+        const v4Octets = lastGroup.split('.');
+        if (v4Octets.length === constants4.GROUPS &&
+            v4Octets.every((octet) => /^\d{1,3}$/.test(octet))) {
+            if (v4Octets.some((octet) => /^0\d/.test(octet))) {
+                // The prefix groups haven't been through the bad-character check
+                // yet, so escape them before including in the error HTML.
+                const highlighted = v4Octets.map(spanLeadingZeroes4).join('.');
+                const prefix = groups.slice(0, -1).map(helpers.escapeHtml).join(':');
+                const separator = groups.length > 1 ? ':' : '';
+                throw new address_error_1.AddressError("IPv4 addresses can't have leading zeroes.", `${prefix}${separator}${highlighted}`);
+            }
+        }
         const address4 = lastGroup.match(constants4.RE_ADDRESS);
         if (address4) {
             this.parsedAddress4 = address4[0];
-            this.address4 = new ipv4_1.Address4(this.parsedAddress4);
-            for (let i = 0; i < this.address4.groups; i++) {
-                if (/^0[0-9]+/.test(this.address4.parsedAddress[i])) {
-                    // The prefix groups haven't been through the bad-character check
-                    // yet, so escape them before including in the error HTML.
-                    const highlighted = this.address4.parsedAddress.map(spanLeadingZeroes4).join('.');
-                    const prefix = groups.slice(0, -1).map(helpers.escapeHtml).join(':');
-                    const separator = groups.length > 1 ? ':' : '';
-                    throw new address_error_1.AddressError("IPv4 addresses can't have leading zeroes.", `${prefix}${separator}${highlighted}`);
-                }
-            }
+            const v4Suffix = this.subnetMask >= 96 ? `/${this.subnetMask - 96}` : '';
+            this.address4 = new ipv4_1.Address4(`${this.parsedAddress4}${v4Suffix}`);
             this.v4 = true;
             groups[groups.length - 1] = this.address4.toGroup6();
             address = groups.join(':');
@@ -24315,7 +24979,7 @@ class Address6 {
         address = this.parse4in6(address);
         const badCharacters = address.match(constants6.RE_BAD_CHARACTERS);
         if (badCharacters) {
-            throw new address_error_1.AddressError(`Bad character${badCharacters.length > 1 ? 's' : ''} detected in address: ${badCharacters.join('')}`, address.replace(constants6.RE_BAD_CHARACTERS, '<span class="parse-error">$1</span>'));
+            throw new address_error_1.AddressError(`Bad character${badCharacters.length > 1 ? 's' : ''} detected in address: ${badCharacters.join('')}`, address.replace(constants6.RE_BAD_CHARACTERS, (character) => `<span class="parse-error">${helpers.escapeHtml(character)}</span>`));
         }
         const badAddress = address.match(constants6.RE_BAD_ADDRESS);
         if (badAddress) {
@@ -24382,7 +25046,11 @@ class Address6 {
         return BigInt(`0x${this.parsedAddress.map(paddedHex).join('')}`);
     }
     /**
-     * Return the last two groups of this address as an IPv4 address string
+     * Return the last two groups of this address as an IPv4 address string.
+     * If this address carries a CIDR prefix that covers the trailing 32 bits
+     * (i.e. `subnetMask >= 96`), the resulting `Address4` inherits the
+     * corresponding v4 prefix (`subnetMask - 96`); otherwise it defaults to
+     * `/32`.
      * @returns {Address4}
      * @example
      * var address = new Address6('2001:4860:4001::1825:bf11');
@@ -24390,7 +25058,18 @@ class Address6 {
      */
     to4() {
         const binary = this.binaryZeroPad().split('');
-        return ipv4_1.Address4.fromHex(BigInt(`0b${binary.slice(96, 128).join('')}`).toString(16).padStart(8, '0'));
+        const hex = BigInt(`0b${binary.slice(96, 128).join('')}`)
+            .toString(16)
+            .padStart(8, '0');
+        if (this.subnetMask >= 96) {
+            const v4Mask = this.subnetMask - 96;
+            const groups = [];
+            for (let i = 0; i < 8; i += 2) {
+                groups.push(parseInt(hex.slice(i, i + 2), 16));
+            }
+            return new ipv4_1.Address4(`${groups.join('.')}/${v4Mask}`);
+        }
+        return ipv4_1.Address4.fromHex(hex);
     }
     /**
      * Return the v4-in-v6 form of the address
@@ -24404,7 +25083,7 @@ class Address6 {
         if (!/:$/.test(correct)) {
             infix = ':';
         }
-        return correct + infix + address4.address;
+        return correct + infix + address4.correctForm();
     }
     /**
      * Decodes the Teredo tunneling fields embedded in this address. Returns the
@@ -24436,11 +25115,9 @@ class Address6 {
         */
         const prefix = this.getBitsBase16(0, 32);
         const bitsForUdpPort = this.getBits(80, 96);
-        // eslint-disable-next-line no-bitwise
         const udpPort = (bitsForUdpPort ^ BigInt('0xffff')).toString();
         const server4 = ipv4_1.Address4.fromHex(this.getBitsBase16(32, 64));
         const bitsForClient4 = this.getBits(96, 128);
-        // eslint-disable-next-line no-bitwise
         const client4 = ipv4_1.Address4.fromHex((bitsForClient4 ^ BigInt('0xffffffff')).toString(16).padStart(8, '0'));
         const flagsBase2 = this.getBitsBase2(64, 80);
         const coneNat = (0, common_1.testBit)(flagsBase2, 15);
@@ -24522,12 +25199,14 @@ class Address6 {
         }
         else {
             const beforeU = 64 - pl;
-            bits =
-                prefixBits.slice(0, pl) +
-                    v4Bits.slice(0, beforeU) +
-                    '00000000' +
-                    v4Bits.slice(beforeU) +
-                    '0'.repeat(128 - 72 - (32 - beforeU));
+            bits = [
+                prefixBits.slice(0, pl),
+                v4Bits.slice(0, beforeU),
+                // Bits 64 to 71 are the reserved u octet and are always zero.
+                '00000000',
+                v4Bits.slice(beforeU),
+                '0'.repeat(128 - 72 - (32 - beforeU)),
+            ].join('');
         }
         const hex = BigInt(`0b${bits}`).toString(16).padStart(32, '0');
         const groups = [];
@@ -24550,7 +25229,7 @@ class Address6 {
         if (pl !== 32 && pl !== 40 && pl !== 48 && pl !== 56 && pl !== 64 && pl !== 96) {
             throw new address_error_1.AddressError('NAT64 prefix length must be 32, 40, 48, 56, 64, or 96');
         }
-        if (!this.isInSubnet(prefix6)) {
+        if (!this.isHostInSubnet(prefix6)) {
             return null;
         }
         const bits = this.binaryZeroPad();
@@ -24575,9 +25254,9 @@ class Address6 {
      * @returns {Array}
      */
     toByteArray() {
-        const valueWithoutPadding = this.bigInt().toString(16);
-        const leadingPad = '0'.repeat(valueWithoutPadding.length % 2);
-        const value = `${leadingPad}${valueWithoutPadding}`;
+        const value = this.bigInt()
+            .toString(16)
+            .padStart(constants6.BITS / 4, '0');
         const bytes = [];
         for (let i = 0, length = value.length; i < length; i += 2) {
             bytes.push(parseInt(value.substring(i, i + 2), 16));
@@ -24591,24 +25270,39 @@ class Address6 {
      * @returns {Array}
      */
     toUnsignedByteArray() {
+        // toByteArray() emits 0 to 255, so unsigning it is an identity mapping and
+        // the two methods return equal arrays. 11.0.0 keeps one of them and makes
+        // this a deprecated alias; test/common-test.ts fails at that version.
         return this.toByteArray().map(unsignByte);
     }
     /**
      * Convert a byte array to an Address6 object.
      *
+     * Accepts unsigned bytes (0 to 255) or signed bytes (-128 to 127, as an
+     * `Int8Array` or a Java `byte[]` holds them), folding signed values to their
+     * unsigned equivalent. Throws `AddressError` unless given exactly 16
+     * integers from -128 to 255.
+     *
      * To convert from a Node.js `Buffer`, spread it: `Address6.fromByteArray([...buf])`.
      * @returns {Address6}
      */
     static fromByteArray(bytes) {
+        // Address4.fromByteArray takes unsigned bytes only. 11.0.0 aligns this
+        // method with it, at which point the -128 floor here, unsignByte, and the
+        // mapping below all go; test/common-test.ts fails at that version.
+        common.assertByteArray(bytes, 16, 'IPv6', -128);
         return this.fromUnsignedByteArray(bytes.map(unsignByte));
     }
     /**
      * Convert an unsigned byte array to an Address6 object.
      *
+     * Throws `AddressError` unless given exactly 16 integers from 0 to 255.
+     *
      * To convert from a Node.js `Buffer`, spread it: `Address6.fromUnsignedByteArray([...buf])`.
      * @returns {Address6}
      */
     static fromUnsignedByteArray(bytes) {
+        common.assertByteArray(bytes, 16, 'IPv6', 0);
         const BYTE_MAX = BigInt('256');
         let result = BigInt('0');
         let multiplier = BigInt('1');
@@ -24626,22 +25320,28 @@ class Address6 {
         return this.addressMinusSuffix === this.canonicalForm();
     }
     /**
-     * Returns true if the address is a link local address, false otherwise
+     * Returns true if the address is a link-local unicast address in `fe80::/10`
+     * ([RFC 4291 §2.4](https://datatracker.ietf.org/doc/html/rfc4291#section-2.4))
+     * or an IPv4-mapped / NAT64 address whose embedded IPv4 address is link-local
+     * (`169.254.0.0/16`, e.g. `::ffff:169.254.169.254`), false otherwise.
      * @returns {boolean}
      */
     isLinkLocal() {
-        // Zeroes are required, i.e. we can't check isInSubnet with 'fe80::/10'
-        if (this.getBitsBase2(0, 64) ===
-            '1111111010000000000000000000000000000000000000000000000000000000') {
-            return true;
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isLinkLocal();
         }
-        return false;
+        return this.isHostInSubnet(LINK_LOCAL_SUBNET);
     }
     /**
      * Returns true if the address is a multicast address, false otherwise
      * @returns {boolean}
      */
     isMulticast() {
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isMulticast();
+        }
         const type = this.getType();
         return type === 'Multicast' || type.startsWith('Multicast ');
     }
@@ -24664,27 +25364,55 @@ class Address6 {
      * @returns {boolean}
      */
     isMapped4() {
-        return this.isInSubnet(IPV4_MAPPED_SUBNET);
+        return this.isHostInSubnet(IPV4_MAPPED_SUBNET);
+    }
+    /**
+     * If this address embeds a routable IPv4 address — i.e. it is IPv4-mapped
+     * (`::ffff:0:0/96`) or sits in the NAT64 well-known prefix (`64:ff9b::/96`,
+     * [RFC 6052](https://datatracker.ietf.org/doc/html/rfc6052)) — return that
+     * embedded address as an {@link Address4}; otherwise return null.
+     *
+     * The special-property checks (`isLoopback`, `isLinkLocal`, `isMulticast`,
+     * `isUnspecified`, `isPrivate`, `isCGNAT`, `isBroadcast`, `isDocumentation`,
+     * `isBenchmarking`, `isGlobal`) call this first and
+     * delegate to the embedded {@link Address4} when present, so a literal such as
+     * `::ffff:127.0.0.1` is classified by what it actually reaches (loopback)
+     * rather than by its IPv6 wrapper (which `getType()` reports as IPv4-mapped).
+     * This matters wherever the checks back a trust-boundary decision (e.g. an
+     * SSRF allow/deny filter): without normalization, `::ffff:10.0.0.1`,
+     * `::ffff:169.254.169.254`, `64:ff9b::7f00:1`, etc. would all read as
+     * non-internal.
+     * @returns {Address4 | null}
+     */
+    embeddedIPv4() {
+        if (this.isMapped4() || this.isHostInSubnet(NAT64_WELL_KNOWN_SUBNET)) {
+            return this.to4();
+        }
+        return null;
     }
     /**
      * Returns true if the address is a Teredo address, false otherwise
      * @returns {boolean}
      */
     isTeredo() {
-        return this.isInSubnet(TEREDO_SUBNET);
+        return this.isHostInSubnet(TEREDO_SUBNET);
     }
     /**
      * Returns true if the address is a 6to4 address, false otherwise
      * @returns {boolean}
      */
     is6to4() {
-        return this.isInSubnet(SIX_TO_FOUR_SUBNET);
+        return this.isHostInSubnet(SIX_TO_FOUR_SUBNET);
     }
     /**
      * Returns true if the address is a loopback address, false otherwise
      * @returns {boolean}
      */
     isLoopback() {
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isLoopback();
+        }
         return this.getType() === 'Loopback';
     }
     /**
@@ -24692,37 +25420,149 @@ class Address6 {
      * @returns {boolean}
      */
     isULA() {
-        return this.isInSubnet(ULA_SUBNET);
+        return this.isHostInSubnet(ULA_SUBNET);
+    }
+    /**
+     * Returns true if the address is private, i.e. a Unique Local Address in
+     * `fc00::/7` ([RFC 4193](https://datatracker.ietf.org/doc/html/rfc4193)), an
+     * address in the NAT64 local-use range `64:ff9b:1::/48`
+     * ([RFC 8215](https://datatracker.ietf.org/doc/html/rfc8215)), or an
+     * IPv4-mapped / NAT64 well-known address whose embedded IPv4 address is in
+     * one of the [RFC 1918](https://datatracker.ietf.org/doc/html/rfc1918)
+     * private ranges (e.g. `::ffff:10.0.0.1`). This is the IPv6 counterpart to
+     * {@link Address4.isPrivate}; use it instead of {@link isULA} when you need to
+     * catch mapped RFC 1918 addresses as well as native ULAs.
+     *
+     * The local-use NAT64 range is reported private as a whole rather than by
+     * its embedded IPv4 address: an operator may carve a prefix of any RFC 6052
+     * length out of `64:ff9b:1::/48`, so the same bits decode to different IPv4
+     * addresses under different deployments and no single decoding is correct.
+     * Use {@link toAddress4Nat64} with the deployment's prefix to decode one.
+     * @returns {boolean}
+     */
+    isPrivate() {
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isPrivate();
+        }
+        return this.isULA() || this.isHostInSubnet(NAT64_LOCAL_USE_SUBNET);
+    }
+    /**
+     * Returns true if the address is an IPv4-mapped / NAT64 address whose embedded
+     * IPv4 address is in the carrier-grade NAT range `100.64.0.0/10`
+     * ([RFC 6598](https://datatracker.ietf.org/doc/html/rfc6598)), false
+     * otherwise. There is no native IPv6 CGNAT range, so this only ever returns
+     * true for an embedded IPv4 address (e.g. `::ffff:100.64.0.1`).
+     * @returns {boolean}
+     */
+    isCGNAT() {
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isCGNAT();
+        }
+        return false;
+    }
+    /**
+     * Returns true if the address is an IPv4-mapped / NAT64 address whose embedded
+     * IPv4 address is the limited broadcast address `255.255.255.255`
+     * ([RFC 919](https://datatracker.ietf.org/doc/html/rfc919)), false otherwise.
+     * There is no IPv6 broadcast, so this only ever returns true for an embedded
+     * IPv4 address (e.g. `::ffff:255.255.255.255`).
+     * @returns {boolean}
+     */
+    isBroadcast() {
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isBroadcast();
+        }
+        return false;
     }
     /**
      * Returns true if the address is the unspecified address `::`.
      * @returns {boolean}
      */
     isUnspecified() {
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isUnspecified();
+        }
         return this.getType() === 'Unspecified';
     }
     /**
-     * Returns true if the address is in the documentation prefix `2001:db8::/32` ([RFC 3849](https://datatracker.ietf.org/doc/html/rfc3849)).
+     * Returns true for the IPv6 documentation prefixes `2001:db8::/32`
+     * ([RFC 3849](https://datatracker.ietf.org/doc/html/rfc3849)) and `3fff::/20`
+     * ([RFC 9637](https://datatracker.ietf.org/doc/html/rfc9637)). IPv4-mapped
+     * and NAT64 well-known addresses are checked against the IPv4 TEST-NET ranges.
      * @returns {boolean}
      */
     isDocumentation() {
-        return this.isInSubnet(DOCUMENTATION_SUBNET);
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isDocumentation();
+        }
+        return DOCUMENTATION_SUBNETS.some((subnet) => this.isHostInSubnet(subnet));
+    }
+    /**
+     * Returns true if the address is in the benchmarking range `2001:2::/48`
+     * ([RFC 5180](https://datatracker.ietf.org/doc/html/rfc5180)) or is an
+     * IPv4-mapped / NAT64 address whose embedded IPv4 address is in
+     * `198.18.0.0/15`, false otherwise.
+     * @returns {boolean}
+     */
+    isBenchmarking() {
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isBenchmarking();
+        }
+        return this.isHostInSubnet(BENCHMARKING_SUBNET);
+    }
+    /**
+     * Returns true if the address is globally reachable: inside the global
+     * unicast allocation `2000::/3` (the only range the [IANA IPv6 Address Space
+     * Registry](https://www.iana.org/assignments/ipv6-address-space/) assigns
+     * for global unicast; everything else is reserved, ULA, link-local, or
+     * multicast) and not in any block the [IANA IPv6 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv6-special-registry/)
+     * marks as not globally reachable. An IPv4-mapped or NAT64 well-known
+     * address answers for its embedded IPv4 address, so `::ffff:10.0.0.1` and
+     * `64:ff9b::7f00:1` are not global. Teredo (`2001::/32`) and 6to4
+     * (`2002::/16`) are not global either: the registry lists them as N/A and a
+     * packet to one needs a relay.
+     *
+     * This covers everything the individual classifiers name and the blocks they
+     * do not: the discard-only prefix `100::/64`, the IETF protocol assignments
+     * in `2001::/23`, the deprecated site-local `fec0::/10` and IPv4-compatible
+     * `::/96` ranges, and unallocated space such as `4000::/3`. It is the single
+     * predicate to use where a request must not reach an internal or
+     * special-purpose destination; see SECURITY.md.
+     * @returns {boolean}
+     */
+    isGlobal() {
+        const embedded = this.embeddedIPv4();
+        if (embedded) {
+            return embedded.isGlobal();
+        }
+        return (this.isHostInSubnet(GLOBAL_UNICAST_SUBNET) &&
+            common.isGloballyReachable.call(this, SPECIAL_PURPOSE_V6));
     }
     // #endregion
     // #region HTML
     /**
      * Returns the address as an HTTP URL with the host bracketed, e.g.
      * `http://[2001:db8::1]/`. If `optionalPort` is provided it is appended,
-     * e.g. `http://[2001:db8::1]:8080/`.
+     * e.g. `http://[2001:db8::1]:8080/`. Throws `AddressError` unless the
+     * supplied port is an integer from 0 to 65535 or a string of ASCII decimal
+     * digits representing a value in that range.
      */
     href(optionalPort) {
-        if (optionalPort === undefined) {
-            optionalPort = '';
+        let suffix = '';
+        if (optionalPort !== undefined) {
+            const port = typeof optionalPort === 'number' ? String(optionalPort) : optionalPort;
+            if (typeof port !== 'string' || !/^[0-9]+$/.test(port) || Number(port) > 65535) {
+                throw new address_error_1.AddressError('Port must be a decimal integer from 0 to 65535.');
+            }
+            suffix = `:${port}`;
         }
-        else {
-            optionalPort = `:${optionalPort}`;
-        }
-        return `http://[${this.correctForm()}]${optionalPort}/`;
+        return `http://[${this.correctForm()}]${suffix}/`;
     }
     /**
      * Returns an HTML `<a>` element whose `href` encodes the address in a URL
@@ -24759,7 +25599,12 @@ class Address6 {
         return `<a href="${safeHref}">${safeForm}</a>`;
     }
     /**
-     * Groups an address
+     * Groups an address.
+     *
+     * Returns an HTML fragment: each group is wrapped in a `<span>` carrying
+     * the group classes an address-inspector UI hovers on. The address content
+     * is HTML-escaped; anything you concatenate around it is your
+     * responsibility.
      * @returns {String}
      */
     group() {
@@ -24860,8 +25705,17 @@ const TYPE_SUBNETS = Object.keys(constants6.TYPES).map((subnet) => [
 const TEREDO_SUBNET = new Address6('2001::/32');
 const SIX_TO_FOUR_SUBNET = new Address6('2002::/16');
 const ULA_SUBNET = new Address6('fc00::/7');
-const DOCUMENTATION_SUBNET = new Address6('2001:db8::/32');
+const LINK_LOCAL_SUBNET = new Address6('fe80::/10');
+const DOCUMENTATION_SUBNETS = [new Address6('2001:db8::/32'), new Address6('3fff::/20')];
+const BENCHMARKING_SUBNET = new Address6('2001:2::/48');
+const GLOBAL_UNICAST_SUBNET = new Address6('2000::/3');
+const SPECIAL_PURPOSE_V6 = constants6.SPECIAL_PURPOSE.map(([cidr, , reachable]) => ({
+    subnet: new Address6(cidr),
+    reachable,
+}));
 const IPV4_MAPPED_SUBNET = new Address6('::ffff:0:0/96');
+const NAT64_WELL_KNOWN_SUBNET = new Address6('64:ff9b::/96');
+const NAT64_LOCAL_USE_SUBNET = new Address6('64:ff9b:1::/48');
 //# sourceMappingURL=ipv6.js.map
 
 /***/ }),
@@ -24871,11 +25725,54 @@ const IPV4_MAPPED_SUBNET = new Address6('::ffff:0:0/96');
 
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.RE_SUBNET_STRING = exports.RE_ADDRESS = exports.GROUPS = exports.BITS = void 0;
+exports.SPECIAL_PURPOSE = exports.RE_SUBNET_STRING = exports.RE_ADDRESS = exports.GROUPS = exports.BITS = void 0;
 exports.BITS = 32;
 exports.GROUPS = 4;
-exports.RE_ADDRESS = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/g;
+// Each octet is 0-255 written without a leading zero. A leading zero is
+// octal to the WHATWG URL parser, inet_aton, and getaddrinfo, but decimal to
+// parseInt(part, 10), so accepting the notation would make this library
+// disagree with the network stack about which host a string names.
+exports.RE_ADDRESS = /^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$/g;
 exports.RE_SUBNET_STRING = /\/\d{1,2}$/;
+/**
+ * The IANA IPv4 Special-Purpose Address Registry
+ * (https://www.iana.org/assignments/iana-ipv4-special-registry/), one entry
+ * per block: `[cidr, name, globallyReachable]`. A `null` reachability means
+ * the registry leaves the column blank and the block inherits the answer of
+ * the block containing it (or is global when nothing contains it).
+ *
+ * `Address4.isGlobal()` answers from the most specific entry containing the
+ * address. `test/data/iana-corpus.json` is generated from the registry's CSV
+ * and pins this table to it.
+ */
+exports.SPECIAL_PURPOSE = [
+    ['0.0.0.0/8', 'This network', false],
+    ['0.0.0.0/32', 'This host on this network', false],
+    ['10.0.0.0/8', 'Private-Use', false],
+    ['100.64.0.0/10', 'Shared Address Space', false],
+    ['127.0.0.0/8', 'Loopback', false],
+    ['169.254.0.0/16', 'Link Local', false],
+    ['172.16.0.0/12', 'Private-Use', false],
+    ['192.0.0.0/24', 'IETF Protocol Assignments', false],
+    ['192.0.0.0/29', 'IPv4 Service Continuity Prefix', false],
+    ['192.0.0.8/32', 'IPv4 dummy address', false],
+    ['192.0.0.9/32', 'Port Control Protocol Anycast', true],
+    ['192.0.0.10/32', 'Traversal Using Relays around NAT Anycast', true],
+    ['192.0.0.170/32', 'NAT64/DNS64 Discovery', false],
+    ['192.0.0.171/32', 'NAT64/DNS64 Discovery', false],
+    ['192.0.2.0/24', 'Documentation (TEST-NET-1)', false],
+    ['192.31.196.0/24', 'AS112-v4', true],
+    ['192.52.193.0/24', 'AMT', true],
+    ['192.88.99.0/24', 'Deprecated (6to4 Relay Anycast)', null],
+    ['192.88.99.2/32', '6a44-relay anycast address', false],
+    ['192.168.0.0/16', 'Private-Use', false],
+    ['192.175.48.0/24', 'Direct Delegation AS112 Service', true],
+    ['198.18.0.0/15', 'Benchmarking', false],
+    ['198.51.100.0/24', 'Documentation (TEST-NET-2)', false],
+    ['203.0.113.0/24', 'Documentation (TEST-NET-3)', false],
+    ['240.0.0.0/4', 'Reserved', false],
+    ['255.255.255.255/32', 'Limited Broadcast', false],
+];
 //# sourceMappingURL=constants.js.map
 
 /***/ }),
@@ -24885,7 +25782,7 @@ exports.RE_SUBNET_STRING = /\/\d{1,2}$/;
 
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.RE_URL_WITH_PORT = exports.RE_URL = exports.RE_ZONE_STRING = exports.RE_SUBNET_STRING = exports.RE_BAD_ADDRESS = exports.RE_BAD_CHARACTERS = exports.TYPES = exports.SCOPES = exports.GROUPS = exports.BITS = void 0;
+exports.SPECIAL_PURPOSE = exports.RE_URL_WITH_PORT = exports.RE_URL = exports.RE_ZONE_STRING = exports.RE_SUBNET_STRING = exports.RE_BAD_ADDRESS = exports.RE_BAD_CHARACTERS = exports.TYPES = exports.SCOPES = exports.GROUPS = exports.BITS = void 0;
 exports.BITS = 128;
 exports.GROUPS = 8;
 /**
@@ -24929,11 +25826,19 @@ exports.TYPES = {
     'ff05::1:3/128': 'Multicast (All DHCP servers in this site)',
     '::/128': 'Unspecified',
     '::1/128': 'Loopback',
+    '::ffff:0:0/96': 'IPv4-mapped',
+    '::ffff:0:0:0/96': 'IPv4-translated',
     'ff00::/8': 'Multicast',
     'fe80::/10': 'Link-local unicast',
     'fc00::/7': 'Unique local',
+    '2001::/32': 'Teredo',
+    '2001:2::/48': 'Benchmarking',
     '2002::/16': '6to4',
     '2001:db8::/32': 'Documentation',
+    '3fff::/20': 'Documentation',
+    '100::/64': 'Discard-only',
+    'fec0::/10': 'Site-local unicast (deprecated)',
+    '::/96': 'IPv4-compatible (deprecated)',
     '64:ff9b::/96': 'NAT64 (well-known)',
     '64:ff9b:1::/48': 'NAT64 (local-use)',
 };
@@ -24959,10 +25864,53 @@ exports.RE_SUBNET_STRING = /\/\d{1,3}(?=%|$)/;
  * A regular expression that matches an IPv6 zone
  * @memberof Address6
  * @static
+ * @deprecated Takes quadratic time on input holding many `%` characters
+ * followed by a line terminator. The library finds the zone by index, as
+ * `Address6`'s constructor shows, and 11.0.0 removes this export.
  */
 exports.RE_ZONE_STRING = /%.*$/;
-exports.RE_URL = /^\[{0,1}([0-9a-f:]+)\]{0,1}/;
-exports.RE_URL_WITH_PORT = /\[([0-9a-f:]+)\]:([0-9]{1,5})/;
+exports.RE_URL = /^(?:\[([0-9a-f:.]+)\]|([0-9a-f:.]+))(?:[/?#].*)?$/i;
+exports.RE_URL_WITH_PORT = /^\[([0-9a-f:.]+)\]:([0-9]{1,5})(?:[/?#].*)?$/i;
+/**
+ * The IANA IPv6 Special-Purpose Address Registry
+ * (https://www.iana.org/assignments/iana-ipv6-special-registry/), one entry
+ * per block: `[cidr, name, globallyReachable]`. A `null` reachability means
+ * the registry says N/A or leaves the column blank; N/A blocks (Teredo, 6to4)
+ * are treated as not globally reachable, since a packet to one needs a relay,
+ * and blank blocks inherit the answer of the block containing them.
+ *
+ * `Address6.isGlobal()` answers from the most specific entry containing the
+ * address, after delegating IPv4-mapped and NAT64 well-known addresses to the
+ * embedded IPv4 address. `test/data/iana-corpus.json` is generated from the
+ * registry's CSV and pins this table to it.
+ */
+exports.SPECIAL_PURPOSE = [
+    ['::1/128', 'Loopback Address', false],
+    ['::/128', 'Unspecified Address', false],
+    ['::ffff:0:0/96', 'IPv4-mapped Address', false],
+    ['64:ff9b::/96', 'IPv4-IPv6 Translat.', true],
+    ['64:ff9b:1::/48', 'IPv4-IPv6 Translat.', false],
+    ['100::/64', 'Discard-Only Address Block', false],
+    ['100:0:0:1::/64', 'Dummy IPv6 Prefix', false],
+    ['2001::/23', 'IETF Protocol Assignments', false],
+    ['2001::/32', 'TEREDO', false],
+    ['2001:1::1/128', 'Port Control Protocol Anycast', true],
+    ['2001:1::2/128', 'Traversal Using Relays around NAT Anycast', true],
+    ['2001:1::3/128', 'DNS-SD Service Registration Protocol Anycast', true],
+    ['2001:2::/48', 'Benchmarking', false],
+    ['2001:3::/32', 'AMT', true],
+    ['2001:4:112::/48', 'AS112-v6', true],
+    ['2001:10::/28', 'Deprecated (previously ORCHID)', null],
+    ['2001:20::/28', 'ORCHIDv2', true],
+    ['2001:30::/28', 'Drone Remote ID Protocol Entity Tags (DETs) Prefix', true],
+    ['2001:db8::/32', 'Documentation', false],
+    ['2002::/16', '6to4', false],
+    ['2620:4f:8000::/48', 'Direct Delegation AS112 Service', true],
+    ['3fff::/20', 'Documentation', false],
+    ['5f00::/16', 'Segment Routing (SRv6) SIDs', false],
+    ['fc00::/7', 'Unique-Local', false],
+    ['fe80::/10', 'Link-Local Unicast', false],
+];
 //# sourceMappingURL=constants.js.map
 
 /***/ }),
@@ -27604,7 +28552,7 @@ class Range {
     debug('hyphen replace', range)
 
     // `> 1.2.3 < 1.2.5` => `>1.2.3 <1.2.5`
-    range = range.replace(re[t.COMPARATORTRIM], comparatorTrimReplace)
+    range = trimComparatorWhitespace(range)
     debug('comparator trim', range)
 
     // `~ 1.2.3` => `~1.2.3`
@@ -27709,11 +28657,11 @@ const parseOptions = __webpack_require__(356)
 const Comparator = __webpack_require__(9379)
 const debug = __webpack_require__(1159)
 const SemVer = __webpack_require__(7163)
+const trimComparatorWhitespace = __webpack_require__(9737)
 const {
   safeRe: re,
   src,
   t,
-  comparatorTrimReplace,
   tildeTrimReplace,
   caretTrimReplace,
 } = __webpack_require__(5471)
@@ -29096,6 +30044,35 @@ const MAX_SAFE_COMPONENT_LENGTH = 16
 // the shortest version with a build 0.0.0+BUILD.
 const MAX_SAFE_BUILD_LENGTH = MAX_LENGTH - 6
 
+// ECMAScript whitespace and line terminators matched by \s.
+const WHITESPACE_CHARACTERS = [
+  '\t',
+  '\n',
+  '\v',
+  '\f',
+  '\r',
+  ' ',
+  '\u00a0',
+  '\u1680',
+  '\u2000',
+  '\u2001',
+  '\u2002',
+  '\u2003',
+  '\u2004',
+  '\u2005',
+  '\u2006',
+  '\u2007',
+  '\u2008',
+  '\u2009',
+  '\u200a',
+  '\u2028',
+  '\u2029',
+  '\u202f',
+  '\u205f',
+  '\u3000',
+  '\ufeff',
+]
+
 const RELEASE_TYPES = [
   'major',
   'premajor',
@@ -29111,6 +30088,7 @@ module.exports = {
   MAX_SAFE_COMPONENT_LENGTH,
   MAX_SAFE_BUILD_LENGTH,
   MAX_SAFE_INTEGER,
+  WHITESPACE_CHARACTERS,
   RELEASE_TYPES,
   SEMVER_SPEC_VERSION,
   FLAG_INCLUDE_PRERELEASE: 0b001,
@@ -29473,6 +30451,451 @@ createToken('STAR', '(<|>)?=?\\s*\\*')
 // >=0.0.0 is like a star
 createToken('GTE0', '^\\s*>=\\s*0\\.0\\.0\\s*$')
 createToken('GTE0PRE', '^\\s*>=\\s*0\\.0\\.0-0\\s*$')
+
+
+/***/ }),
+
+/***/ 9737:
+/***/ ((module, __unused_webpack_exports, __webpack_require__) => {
+
+// @ts-check
+
+
+// Reproduce safeRe[COMPARATORTRIM] replacement boundaries, not version
+// validation. Each end-index finder returns an exclusive end, or its start
+// on no match.
+// Positions count from zero. An end of 3 means characters 0, 1, and 2 were read;
+// range.slice(start, end) gives the matched text, not a converted number.
+const {
+  MAX_LENGTH,
+  MAX_SAFE_BUILD_LENGTH,
+  WHITESPACE_CHARACTERS,
+} = __webpack_require__(5101)
+
+/**
+ * Remembers the last two rows of digits so their characters need not be reread.
+ * Positions start at -1 until a row has been found.
+ *
+ * @typedef {object} DigitRunCache
+ * @property {number} start The first character of the most recently found row.
+ * @property {number} end The position after that row's last character.
+ * @property {number} previousStart The first character of the previous row.
+ * @property {number} previousEnd The position after the previous row.
+ */
+
+// One entry per UTF-16 code unit keeps membership checks constant-time.
+const whitespace = new Uint8Array(0x10000)
+for (const char of WHITESPACE_CHARACTERS) {
+  whitespace[char.charCodeAt(0)] = 1
+}
+
+/**
+ * Checks whether a character is whitespace, like a space, tab, or newline.
+ * Looking past the end of the string returns false.
+ *
+ * @param {string|undefined} char One character, or undefined past the string's end.
+ * @returns {boolean} Whether the character is whitespace.
+ * @example isWhitespace(' ') // true
+ * @example isWhitespace('1') // false
+ */
+const isWhitespace = char =>
+  char !== undefined && whitespace[char.charCodeAt(0)] === 1
+
+/**
+ * Checks for v, =, or whitespace before the version number.
+ * These are historical version prefixes, not range operators:
+ * < and > are handled separately, as are tilde and caret ranges.
+ *
+ * @param {string|undefined} char One character to check.
+ * @returns {boolean} Whether the character can belong to a version prefix.
+ * @example isVersionPrefix('=') // true
+ * @example isVersionPrefix('>') // false
+ */
+const isVersionPrefix = char =>
+  char === 'v' ||
+  char === '=' ||
+  isWhitespace(char)
+
+/**
+ * Checks whether a character is one of the digits 0 through 9.
+ *
+ * @param {string|undefined} char One character to check.
+ * @returns {boolean} Whether the character is an ASCII digit.
+ * @example isDigit('7') // true
+ * @example isDigit('.') // false
+ */
+const isDigit = char => char !== undefined && char >= '0' && char <= '9'
+
+/**
+ * Checks whether a character is an English letter, uppercase or lowercase.
+ *
+ * @param {string|undefined} char One character to check.
+ * @returns {boolean} Whether the character is an ASCII letter.
+ * @example isLetter('b') // true
+ * @example isLetter('7') // false
+ */
+const isLetter = char =>
+  char !== undefined && (
+    (char >= 'a' && char <= 'z') ||
+    (char >= 'A' && char <= 'Z')
+  )
+
+/**
+ * Checks for a letter, digit, or hyphen: the characters allowed inside
+ * prerelease and build names such as beta-1.
+ *
+ * @param {string|undefined} char One character to check.
+ * @returns {boolean} Whether the character can be part of an identifier.
+ * @example isIdentifierCharacter('-') // true
+ * @example isIdentifierCharacter('.') // false; dots separate identifiers
+ */
+const isIdentifierCharacter = char => isDigit(char) || isLetter(char) || char === '-'
+
+/**
+ * Checks whether a version component can begin here: with a digit or
+ * a wildcard such as x, X, or *.
+ *
+ * @param {string|undefined} char One character to check.
+ * @returns {boolean} Whether a number or wildcard can start with this character.
+ * @example isVersionStart('x') // true
+ * @example isVersionStart('v') // false; v belongs to the prefix
+ */
+const isVersionStart = char =>
+  isDigit(char) ||
+  char === 'x' ||
+  char === 'X' ||
+  char === '*'
+
+/**
+ * Finds the end of a row of digits, but returns no more than limit digits.
+ * Remembers the last two rows so looking at them again does not reread them.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position of the first character to check.
+ * @param {number} limit The most digit characters the returned match can include.
+ * @param {DigitRunCache} digitRuns Shared cache of digit-run positions, updated in place.
+ * @returns {number} The position after the matched digits, or start if none match.
+ * @example findDigitsEndIndex('123abc', 0, 10, digitRuns) // 3, pointing at a
+ * @example findDigitsEndIndex('123abc', 0, 2, digitRuns) // 2, pointing at the unread 3
+ */
+const findDigitsEndIndex = (range, start, limit, digitRuns) => {
+  if (!isDigit(range[start])) {
+    return start
+  }
+  if (start >= digitRuns.start && start < digitRuns.end) {
+    return Math.min(start + limit, digitRuns.end)
+  }
+  if (start >= digitRuns.previousStart && start < digitRuns.previousEnd) {
+    return Math.min(start + limit, digitRuns.previousEnd)
+  }
+  let end = start + 1
+  while (isDigit(range[end])) {
+    end++
+  }
+  // A failed full version can rewind from its second run to its first.
+  digitRuns.previousStart = digitRuns.start
+  digitRuns.previousEnd = digitRuns.end
+  digitRuns.start = start
+  digitRuns.end = end
+  return Math.min(start + limit, end)
+}
+
+/**
+ * Reads a number using the old regex's length and leading-zero rules.
+ * Strict mode reads just the first zero in 012; loose mode can read all three.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position where the number should begin.
+ * @param {boolean} loose Whether to allow leading zeros.
+ * @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+ * @returns {number} The position after the matched digits, not their numeric value.
+ * @example findVersionNumberEndIndex('012', 0, false, digitRuns) // 1
+ * @example findVersionNumberEndIndex('012', 0, true, digitRuns) // 3
+ */
+const findVersionNumberEndIndex = (range, start, loose, digitRuns) => {
+  if (!loose && range[start] === '0') {
+    return start + 1
+  }
+  // Strict syntax allows an initial nonzero digit plus MAX_LENGTH digits.
+  return findDigitsEndIndex(range, start, loose ? MAX_LENGTH : MAX_LENGTH + 1, digitRuns)
+}
+
+/**
+ * Reads one piece of a prerelease name, such as beta or 1 in beta.1.
+ * Tries the letter-or-hyphen form first, then the number-only form.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position where the identifier should begin.
+ * @param {boolean} loose Whether numeric identifiers may have leading zeros.
+ * @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+ * @returns {number} The position after the identifier, or start if none matches.
+ * @example findPrereleaseIdentifierEndIndex('beta.1', 0, false, digitRuns) // 4, at the dot
+ * @example findPrereleaseIdentifierEndIndex('001beta', 0, false, digitRuns) // 7
+ */
+const findPrereleaseIdentifierEndIndex = (range, start, loose, digitRuns) => {
+  const digitsEnd = findDigitsEndIndex(range, start, MAX_LENGTH, digitRuns)
+  // The legacy regex tries a nonnumeric identifier before a numeric one.
+  if (isLetter(range[digitsEnd]) || range[digitsEnd] === '-') {
+    let end = digitsEnd + 1
+    const limit = end + MAX_SAFE_BUILD_LENGTH
+    while (end < limit && isIdentifierCharacter(range[end])) {
+      end++
+    }
+    return end
+  }
+  return findVersionNumberEndIndex(range, start, loose, digitRuns)
+}
+
+/**
+ * Reads a prerelease suffix such as -beta.1, one dot-separated piece at a time.
+ * Loose mode also allows the name without its opening hyphen.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position where the suffix should begin, including -.
+ * @param {boolean} loose Whether the opening hyphen is optional and zeros allowed.
+ * @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+ * @returns {number} The position after the matched suffix, or start if absent.
+ * @example findPrereleaseEndIndex('-beta.1+sha', 0, false, digitRuns) // 7, at the plus
+ * @example findPrereleaseEndIndex('beta', 0, false, digitRuns) // 0; no opening hyphen
+ */
+const findPrereleaseEndIndex = (range, start, loose, digitRuns) => {
+  const hyphen = range[start] === '-'
+  if (!loose && !hyphen) {
+    return start
+  }
+  const identifierStart = start + (hyphen ? 1 : 0)
+  let end = findPrereleaseIdentifierEndIndex(range, identifierStart, loose, digitRuns)
+  if (end === identifierStart) {
+    if (!loose || !hyphen) {
+      return start
+    }
+    // In loose syntax, a lone hyphen can itself be the identifier.
+    end = findPrereleaseIdentifierEndIndex(range, start, loose, digitRuns)
+  }
+  while (range[end] === '.') {
+    const next = findPrereleaseIdentifierEndIndex(range, end + 1, loose, digitRuns)
+    if (next === end + 1) {
+      break
+    }
+    end = next
+  }
+  return end
+}
+
+/**
+ * Reads one build-name piece, such as sha or 123 in +sha.123.
+ * Stops at a disallowed character or the old regex's length limit.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position where the identifier should begin.
+ * @returns {number} The position after the identifier, or start if none matches.
+ * @example findBuildIdentifierEndIndex('sha.123', 0) // 3, at the dot
+ * @example findBuildIdentifierEndIndex('001', 0) // 3; leading zeros are allowed
+ */
+const findBuildIdentifierEndIndex = (range, start) => {
+  let end = start
+  while (end - start < MAX_SAFE_BUILD_LENGTH && isIdentifierCharacter(range[end])) {
+    end++
+  }
+  return end
+}
+
+/**
+ * Reads optional build metadata such as +sha.123.
+ * Leaves the position unchanged if there is no plus sign followed by a name.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position where the opening + should be.
+ * @returns {number} The position after the matched metadata, or start if absent.
+ * @example findBuildEndIndex('+sha.123 <2', 0) // 8, at the space
+ * @example findBuildEndIndex('+', 0) // 0; a plus sign alone is not a match
+ */
+const findBuildEndIndex = (range, start) => {
+  if (range[start] !== '+') {
+    return start
+  }
+  let end = findBuildIdentifierEndIndex(range, start + 1)
+  if (end === start + 1) {
+    return start
+  }
+  while (range[end] === '.') {
+    const next = findBuildIdentifierEndIndex(range, end + 1)
+    if (next === end + 1) {
+      break
+    }
+    end = next
+  }
+  return end
+}
+
+/**
+ * Reads three numbers separated by dots, then any prerelease and build suffixes.
+ * Uses loose rules, so forms such as 01.02.03beta can match here.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position of the first number, after any prefix.
+ * @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+ * @returns {number} The position after the version match, or start if none matches.
+ * @example findLooseFullVersionEndIndex('1.2.3-beta+sha <2', 0, digitRuns) // 14
+ * @example findLooseFullVersionEndIndex('1.2', 0, digitRuns) // 0; needs three numbers
+ */
+const findLooseFullVersionEndIndex = (range, start, digitRuns) => {
+  let end = start
+  for (let component = 0; component < 3; component++) {
+    const next = findVersionNumberEndIndex(range, end, true, digitRuns)
+    if (next === end) {
+      return start
+    }
+    end = next
+    if (component < 2) {
+      if (range[end] !== '.') {
+        return start
+      }
+      end++
+    }
+  }
+  const prereleaseEnd = findPrereleaseEndIndex(range, end, true, digitRuns)
+  return findBuildEndIndex(range, prereleaseEnd)
+}
+
+/**
+ * Reads one component of a partial or wildcard version, such as 2 or x in 2.x.
+ * Numbers use strict leading-zero rules; wildcards take up one character.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position where the component should begin.
+ * @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+ * @returns {number} The position after the component, or start if none matches.
+ * @example findPartialVersionComponentEndIndex('2.x', 0, digitRuns) // 1, at the dot
+ * @example findPartialVersionComponentEndIndex('2.x', 2, digitRuns) // 3, after x
+ */
+const findPartialVersionComponentEndIndex = (range, start, digitRuns) => {
+  if (isDigit(range[start])) {
+    return findVersionNumberEndIndex(range, start, false, digitRuns)
+  }
+  return isVersionStart(range[start]) ? start + 1 : start
+}
+
+/**
+ * Reads up to three components, allowing forms such as 1, 1.2, or 1.x.
+ * After the third component, also reads any strict prerelease and build suffixes.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position of a number or wildcard, after any prefix.
+ * @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+ * @returns {number} The position after the matched version text.
+ * @example findPartialVersionEndIndex('1.x <2', 0, digitRuns) // 3, at the space
+ * @example findPartialVersionEndIndex('1.', 0, digitRuns) // 1; the trailing dot is unread
+ */
+const findPartialVersionEndIndex = (range, start, digitRuns) => {
+  let end = findPartialVersionComponentEndIndex(range, start, digitRuns)
+  for (let component = 0; component < 2; component++) {
+    if (range[end] !== '.') {
+      return end
+    }
+    const next = findPartialVersionComponentEndIndex(range, end + 1, digitRuns)
+    if (next === end + 1) {
+      return end
+    }
+    end = next
+  }
+  const prereleaseEnd = findPrereleaseEndIndex(range, end, false, digitRuns)
+  return findBuildEndIndex(range, prereleaseEnd)
+}
+
+/**
+ * Finds where a version match ends, without deciding whether the range is valid.
+ * Tries a loose full version first, then a partial or wildcard version, just
+ * like the old regex's LOOSEPLAIN and XRANGEPLAIN alternatives.
+ *
+ * @param {string} range The text to read; it is not changed.
+ * @param {number} start The position of a number or wildcard, after any prefix.
+ * @param {DigitRunCache} digitRuns Shared digit-run cache, updated as needed.
+ * @returns {number} The position where scanning the next candidate can resume.
+ * @example findVersionEndIndex('1.2.3 <2', 0, digitRuns) // 5, at the space
+ * @example findVersionEndIndex('1.x <2', 0, digitRuns) // 3, at the space
+ */
+const findVersionEndIndex = (range, start, digitRuns) => {
+  const fullVersionEnd = findLooseFullVersionEndIndex(range, start, digitRuns)
+  return fullVersionEnd !== start
+    ? fullVersionEnd
+    : findPartialVersionEndIndex(range, start, digitRuns)
+}
+
+/**
+ * Finds the one whitespace character the old replacement would remove.
+ * Keeps leading whitespace, skips an optional operator, and checks immediately
+ * after it. Returns -1 if there is nothing to remove.
+ *
+ * @param {string} range The text containing a candidate already found by the caller.
+ * @param {number} matchStart The candidate's position, including leading whitespace.
+ * @returns {number} The position of the removable whitespace, or -1 if absent.
+ * @example findRemovableWhitespaceIndex(' > 1', 0) // 2; keep the space at position 0
+ * @example findRemovableWhitespaceIndex('>1', 0) // -1
+ */
+const findRemovableWhitespaceIndex = (range, matchStart) => {
+  let position = matchStart
+  if (isWhitespace(range[position])) {
+    position++
+  }
+  if (range[position] === '<' || range[position] === '>') {
+    position++
+  }
+  if (range[position] === '=') {
+    position++
+  }
+  return isWhitespace(range[position]) ? position : -1
+}
+
+/**
+ * Joins an operator to its version, turning > 1.2.3 into >1.2.3.
+ * Copies everything else according to the old regex's matching rules.
+ * Moves forward through prefixes and whole versions to avoid repeatedly
+ * searching the same characters on long inputs.
+ *
+ * @param {string} range The range text to process; the original string is unchanged.
+ * @returns {string} The range with matched operator whitespace removed.
+ * @example trimComparatorWhitespace('> 1.2.3 < 2') // '>1.2.3 <2'
+ * @example trimComparatorWhitespace('> invalid') // '> invalid'
+ */
+const trimComparatorWhitespace = range => {
+  let result = ''
+  let copyFrom = 0
+  let cursor = 0
+  const digitRuns = { start: -1, end: -1, previousStart: -1, previousEnd: -1 }
+
+  while (cursor < range.length) {
+    const matchStart = cursor
+    if (range[cursor] === '<' || range[cursor] === '>') {
+      cursor++
+    } else if (!isVersionPrefix(range[cursor]) && !isVersionStart(range[cursor])) {
+      cursor++
+      continue
+    }
+
+    // Consume a v/=/whitespace run once, even when no version follows it.
+    while (cursor < range.length && isVersionPrefix(range[cursor])) {
+      cursor++
+    }
+    if (!isVersionStart(range[cursor])) {
+      continue
+    }
+
+    const whitespacePosition = findRemovableWhitespaceIndex(range, matchStart)
+    if (whitespacePosition !== -1) {
+      result += range.slice(copyFrom, whitespacePosition)
+      copyFrom = whitespacePosition + 1
+    }
+
+    // Skip the entire match, so a prerelease's trailing v cannot be
+    // reconsidered as the prefix of another version.
+    cursor = findVersionEndIndex(range, cursor, digitRuns)
+  }
+
+  return result + range.slice(copyFrom)
+}
+
+module.exports = trimComparatorWhitespace
 
 
 /***/ }),
@@ -36490,6 +37913,11 @@ var __rewriteRelativeImportExtension;
 
 
 
+const { websocketMask, websocketUnmask } = __webpack_require__(8611);
+const {
+  types: { isAnyArrayBuffer }
+} = __webpack_require__(9023);
+
 const { EMPTY_BUFFER } = __webpack_require__(1791);
 
 const FastBuffer = Buffer[Symbol.species];
@@ -36516,6 +37944,46 @@ function concat(list, totalLength) {
   }
 
   if (offset < totalLength) {
+    return new FastBuffer(target.buffer, target.byteOffset, offset);
+  }
+
+  return target;
+}
+
+/**
+ * Merges an array of buffers into a new unpooled buffer.
+ *
+ * @param {Buffer[]} list The array of buffers to concat
+ * @param {Number} totalLength The total length of buffers in the list
+ * @return {Buffer} The resulting buffer
+ * @public
+ */
+function concatSlow(list, totalLength) {
+  if (list.length === 0) return EMPTY_BUFFER;
+  if (list.length === 1) {
+    const buf = list[0];
+
+    if (buf.length === buf.buffer.byteLength) return buf;
+
+    const target = Buffer.allocUnsafeSlow(buf.length);
+    target.set(buf);
+    return target;
+  }
+
+  const target = Buffer.allocUnsafeSlow(totalLength);
+  let offset = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const buf = list[i];
+    target.set(buf, offset);
+    offset += buf.length;
+  }
+
+  if (offset < totalLength) {
+    //
+    // Guard against exposing uninitialized memory if `totalLength` is larger
+    // than the actual data written. Normally unreachable.
+    //
     return new FastBuffer(target.buffer, target.byteOffset, offset);
   }
 
@@ -36581,7 +38049,7 @@ function toBuffer(data) {
 
   let buf;
 
-  if (data instanceof ArrayBuffer) {
+  if (isAnyArrayBuffer(data)) {
     buf = new FastBuffer(data);
   } else if (ArrayBuffer.isView(data)) {
     buf = new FastBuffer(data.buffer, data.byteOffset, data.byteLength);
@@ -36595,14 +38063,25 @@ function toBuffer(data) {
 
 module.exports = {
   concat,
+  concatSlow,
   mask: _mask,
   toArrayBuffer,
   toBuffer,
   unmask: _unmask
 };
 
-/* istanbul ignore else  */
-if (!process.env.WS_NO_BUFFER_UTIL) {
+/* istanbul ignore else */
+if (websocketMask) {
+  module.exports.mask = function (source, mask, output, offset, length) {
+    if (length < 24) _mask(source, mask, output, offset, length);
+    else websocketMask(source, mask, output, offset, length);
+  };
+
+  module.exports.unmask = function (buffer, mask) {
+    if (buffer.length < 24) _unmask(buffer, mask);
+    else websocketUnmask(buffer, mask);
+  };
+} else if (!process.env.WS_NO_BUFFER_UTIL) {
   try {
     const bufferUtil = __webpack_require__(8327);
 
@@ -37229,7 +38708,7 @@ const zlib = __webpack_require__(3106);
 
 const bufferUtil = __webpack_require__(5803);
 const Limiter = __webpack_require__(958);
-const { kStatusCode } = __webpack_require__(1791);
+const { kStatusCode, NOOP } = __webpack_require__(1791);
 
 const FastBuffer = Buffer[Symbol.species];
 const TRAILER = Buffer.from([0x00, 0x00, 0xff, 0xff]);
@@ -37237,7 +38716,7 @@ const kPerMessageDeflate = Symbol('permessage-deflate');
 const kTotalLength = Symbol('total-length');
 const kCallback = Symbol('callback');
 const kBuffers = Symbol('buffers');
-const kError = Symbol('error');
+const windowBitsRegex = /^(?:[89]|1[0-5])$/;
 
 //
 // We limit zlib concurrency, which prevents severe memory fragmentation
@@ -37333,7 +38812,7 @@ class PerMessageDeflate {
   /**
    * Accept an extension negotiation offer/response.
    *
-   * @param {Array} configurations The extension negotiation offers/reponse
+   * @param {Array} configurations The extension negotiation offers/response
    * @return {Object} Accepted configuration
    * @public
    */
@@ -37392,7 +38871,9 @@ class PerMessageDeflate {
             (typeof opts.serverMaxWindowBits === 'number' &&
               opts.serverMaxWindowBits > params.server_max_window_bits))) ||
         (typeof opts.clientMaxWindowBits === 'number' &&
-          !params.client_max_window_bits)
+          (typeof params.client_max_window_bits === 'number'
+            ? opts.clientMaxWindowBits > params.client_max_window_bits
+            : !params.client_max_window_bits))
       ) {
         return false;
       }
@@ -37433,13 +38914,25 @@ class PerMessageDeflate {
    * @private
    */
   acceptAsClient(response) {
+    if (response.length > 1) {
+      throw new Error('Multiple extension negotiation responses');
+    }
+
     const params = response[0];
 
-    if (
-      this._options.clientNoContextTakeover === false &&
-      params.client_no_context_takeover
-    ) {
+    if (!params.client_no_context_takeover) {
+      if (this._options.clientNoContextTakeover) {
+        params.client_no_context_takeover = true;
+      }
+    } else if (this._options.clientNoContextTakeover === false) {
       throw new Error('Unexpected parameter "client_no_context_takeover"');
+    }
+
+    if (
+      this._options.serverNoContextTakeover &&
+      !params.server_no_context_takeover
+    ) {
+      throw new Error('Missing parameter "server_no_context_takeover"');
     }
 
     if (!params.client_max_window_bits) {
@@ -37456,13 +38949,21 @@ class PerMessageDeflate {
       );
     }
 
+    if (
+      typeof this._options.serverMaxWindowBits === 'number' &&
+      (!params.server_max_window_bits ||
+        params.server_max_window_bits > this._options.serverMaxWindowBits)
+    ) {
+      throw new Error('Missing or invalid parameter "server_max_window_bits"');
+    }
+
     return params;
   }
 
   /**
    * Normalize parameters.
    *
-   * @param {Array} configurations The extension negotiation offers/reponse
+   * @param {Array} configurations The extension negotiation offers/response
    * @return {Array} The offers/response with normalized parameters
    * @private
    */
@@ -37479,26 +38980,24 @@ class PerMessageDeflate {
 
         if (key === 'client_max_window_bits') {
           if (value !== true) {
-            const num = +value;
-            if (!Number.isInteger(num) || num < 8 || num > 15) {
+            if (!windowBitsRegex.test(value)) {
               throw new TypeError(
                 `Invalid value for parameter "${key}": ${value}`
               );
             }
-            value = num;
+            value = +value;
           } else if (!this._isServer) {
             throw new TypeError(
               `Invalid value for parameter "${key}": ${value}`
             );
           }
         } else if (key === 'server_max_window_bits') {
-          const num = +value;
-          if (!Number.isInteger(num) || num < 8 || num > 15) {
+          if (!windowBitsRegex.test(value)) {
             throw new TypeError(
               `Invalid value for parameter "${key}": ${value}`
             );
           }
-          value = num;
+          value = +value;
         } else if (
           key === 'client_no_context_takeover' ||
           key === 'server_no_context_takeover'
@@ -37588,19 +39087,28 @@ class PerMessageDeflate {
     if (fin) this._inflate.write(TRAILER);
 
     this._inflate.flush(() => {
-      const err = this._inflate[kError];
-
-      if (err) {
-        this._inflate.close();
-        this._inflate = null;
-        callback(err);
+      if (!this._inflate) {
+        //
+        // The inflate stream was closed because the max payload length was
+        // exceeded.
+        //
         return;
       }
 
-      const data = bufferUtil.concat(
-        this._inflate[kBuffers],
-        this._inflate[kTotalLength]
-      );
+      //
+      // The decompressed payload of non final fragments is copied into
+      // standalone, unpooled buffers to prevent unnecessary memory from being
+      // retained. As an example consider a fragment payload that is a complete
+      // raw deflate stream with BFINAL set, followed by one extra byte as in
+      // https://github.com/websockets/ws/pull/1840#issuecomment-791581713.
+      // Assume that once decompressed, the result is a small buffer. That
+      // buffer is a view into the inflate stream output buffer that is retained
+      // for the lifetime of the view. Because the inflate stream closes
+      // automatically afterward, repeated payloads like this allocate new
+      // inflate streams and output buffers each time and pin them as well.
+      //
+      const concat = fin ? bufferUtil.concat : bufferUtil.concatSlow;
+      const data = concat(this._inflate[kBuffers], this._inflate[kTotalLength]);
 
       if (this._inflate._readableState.endEmitted) {
         this._inflate.close();
@@ -37715,19 +39223,18 @@ function inflateOnData(chunk) {
     return;
   }
 
-  this[kError] = new RangeError('Max payload size exceeded');
-  this[kError].code = 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH';
-  this[kError][kStatusCode] = 1009;
   this.removeListener('data', inflateOnData);
+  this.removeListener('error', inflateOnError);
+  this.on('error', NOOP);
 
-  //
-  // The choice to employ `zlib.reset()` over `zlib.close()` is dictated by the
-  // fact that in Node.js versions prior to 13.10.0, the callback for
-  // `zlib.flush()` is not called if `zlib.close()` is used. Utilizing
-  // `zlib.reset()` ensures that either the callback is invoked or an error is
-  // emitted.
-  //
-  this.reset();
+  this.close();
+  this[kPerMessageDeflate]._inflate = null;
+
+  const err = new RangeError('Max payload size exceeded');
+  err.code = 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH';
+  err[kStatusCode] = 1009;
+
+  this[kCallback](err);
 }
 
 /**
@@ -37742,11 +39249,6 @@ function inflateOnError(err) {
   // closed when an error is emitted.
   //
   this[kPerMessageDeflate]._inflate = null;
-
-  if (this[kError]) {
-    this[kCallback](this[kError]);
-    return;
-  }
 
   err[kStatusCode] = 1007;
   this[kCallback](err);
@@ -37826,6 +39328,7 @@ class Receiver extends Writable {
 
     this._bufferedBytes = 0;
     this._buffers = [];
+    this._headIndex = 0;
 
     this._compressed = false;
     this._payloadLength = 0;
@@ -37854,7 +39357,10 @@ class Receiver extends Writable {
    * @private
    */
   _write(chunk, encoding, cb) {
-    if (this._opcode === 0x08 && this._state == GET_INFO) return cb();
+    if (this._errored || (this._opcode === 0x08 && this._state === GET_INFO)) {
+      cb();
+      return;
+    }
 
     if (
       this._maxBufferedChunks > 0 &&
@@ -37887,30 +39393,64 @@ class Receiver extends Writable {
   consume(n) {
     this._bufferedBytes -= n;
 
-    if (n === this._buffers[0].length) return this._buffers.shift();
+    const head = this._buffers[this._headIndex];
 
-    if (n < this._buffers[0].length) {
-      const buf = this._buffers[0];
-      this._buffers[0] = new FastBuffer(
-        buf.buffer,
-        buf.byteOffset + n,
-        buf.length - n
-      );
+    if (n === head.length) {
+      this._headIndex++;
 
-      return new FastBuffer(buf.buffer, buf.byteOffset, n);
+      if (
+        !this._fin &&
+        !this._compressed &&
+        this._state === GET_DATA &&
+        head.length !== head.buffer.byteLength
+      ) {
+        //
+        // The payload of non-final fragments is copied into unpooled buffers to
+        // not retain the whole underlying backing `ArrayBuffer` until the
+        // message is complete.
+        //
+        const dst = Buffer.allocUnsafeSlow(n);
+        dst.set(head);
+        return dst;
+      }
+
+      return head;
     }
 
-    const dst = Buffer.allocUnsafe(n);
+    if (n < head.length) {
+      this._buffers[this._headIndex] = new FastBuffer(
+        head.buffer,
+        head.byteOffset + n,
+        head.length - n
+      );
+
+      if (!this._fin && !this._compressed && this._state === GET_DATA) {
+        const dst = Buffer.allocUnsafeSlow(n);
+        dst.set(new Uint8Array(head.buffer, head.byteOffset, n));
+        return dst;
+      }
+
+      return new FastBuffer(head.buffer, head.byteOffset, n);
+    }
+
+    let dst;
+
+    if (!this._fin && !this._compressed && this._state === GET_DATA) {
+      dst = Buffer.allocUnsafeSlow(n);
+    } else {
+      dst = Buffer.allocUnsafe(n);
+    }
 
     do {
-      const buf = this._buffers[0];
+      const buf = this._buffers[this._headIndex];
       const offset = dst.length - n;
 
       if (n >= buf.length) {
-        dst.set(this._buffers.shift(), offset);
+        dst.set(buf, offset);
+        this._headIndex++;
       } else {
         dst.set(new Uint8Array(buf.buffer, buf.byteOffset, n), offset);
-        this._buffers[0] = new FastBuffer(
+        this._buffers[this._headIndex] = new FastBuffer(
           buf.buffer,
           buf.byteOffset + n,
           buf.length - n
@@ -37921,6 +39461,18 @@ class Receiver extends Writable {
     } while (n > 0);
 
     return dst;
+  }
+
+  /**
+   * Flushes already consumed buffers.
+   *
+   * @private
+   */
+  flushConsumedBuffers() {
+    if (this._headIndex === 0) return;
+
+    this._buffers.splice(0, this._headIndex);
+    this._headIndex = 0;
   }
 
   /**
@@ -37951,11 +39503,13 @@ class Receiver extends Writable {
           break;
         case INFLATING:
         case DEFER_EVENT:
+          this.flushConsumedBuffers();
           this._loop = false;
           return;
       }
     } while (this._loop);
 
+    this.flushConsumedBuffers();
     if (!this._errored) cb();
   }
 
@@ -37971,7 +39525,23 @@ class Receiver extends Writable {
       return;
     }
 
-    const buf = this.consume(2);
+    let buf = this._buffers[this._headIndex];
+
+    if (buf.length > 2) {
+      //
+      // Only advance `this._buffers[this._headIndex]` by 2 bytes. The first 2
+      // bytes can be read directly from `buf` without allocating another buffer
+      // via `this.consume(2)`.
+      //
+      this._bufferedBytes -= 2;
+      this._buffers[this._headIndex] = new FastBuffer(
+        buf.buffer,
+        buf.byteOffset + 2,
+        buf.length - 2
+      );
+    } else {
+      buf = this.consume(2);
+    }
 
     if ((buf[0] & 0x30) !== 0x00) {
       const error = this.createError(
@@ -38255,6 +39825,14 @@ class Receiver extends Writable {
         unmask(data, this._mask);
       }
     }
+
+    //
+    // The mask is a view into the buffer the stream delivered, which is commonly
+    // 64 KiB, and it is not needed once the payload above has been unmasked.
+    // Leaving it set would pin that whole buffer until the next frame arrives,
+    // which on an idle connection can be indefinitely.
+    //
+    this._mask = undefined;
 
     if (this._opcode > 0x07) {
       this.controlMessage(data, cb);
@@ -38663,7 +40241,9 @@ class Sender {
       target.writeUIntBE(dataLength, 4, 6);
     }
 
-    if (!options.mask) return [target, data];
+    if (!options.mask) {
+      return dataLength ? [target, data] : [target];
+    }
 
     target[1] |= 0x80;
     target[offset - 4] = mask[0];
@@ -38671,6 +40251,7 @@ class Sender {
     target[offset - 2] = mask[2];
     target[offset - 1] = mask[3];
 
+    if (!dataLength) return [target];
     if (skipMasking) return [target, data];
 
     if (merge) {
@@ -39496,11 +41077,12 @@ module.exports = {
   tokenChars
 };
 
+/* istanbul ignore else */
 if (isUtf8) {
   module.exports.isValidUTF8 = function (buf) {
     return buf.length < 24 ? _isValidUTF8(buf) : isUtf8(buf);
   };
-} /* istanbul ignore else  */ else if (!process.env.WS_NO_UTF_8_VALIDATE) {
+} else if (!process.env.WS_NO_UTF_8_VALIDATE) {
   try {
     const isValidUTF8 = __webpack_require__(2414);
 
@@ -39569,6 +41151,8 @@ class WebSocketServer extends EventEmitter {
    *     fragments
    * @param {Number} [options.maxPayload=104857600] The maximum allowed message
    *     size
+   * @param {Number} [options.maxPendingAutoPongs=60] The maximum number of
+   *     pending automatic pongs
    * @param {Boolean} [options.noServer=false] Enable no server mode
    * @param {String} [options.path] Accept only connections matching this path
    * @param {(Boolean|Object)} [options.perMessageDeflate=false] Enable/disable
@@ -39592,6 +41176,7 @@ class WebSocketServer extends EventEmitter {
       maxBufferedChunks: 256 * 1024,
       maxFragments: 16 * 1024,
       maxPayload: 100 * 1024 * 1024,
+      maxPendingAutoPongs: 60,
       skipUTF8Validation: false,
       perMessageDeflate: false,
       handleProtocols: null,
@@ -39624,8 +41209,10 @@ class WebSocketServer extends EventEmitter {
         const body = http.STATUS_CODES[426];
 
         res.writeHead(426, {
+          Connection: 'Upgrade',
           'Content-Length': body.length,
-          'Content-Type': 'text/plain'
+          'Content-Type': 'text/plain',
+          Upgrade: 'websocket'
         });
         res.end(body);
       });
@@ -39766,11 +41353,13 @@ class WebSocketServer extends EventEmitter {
 
     const key = req.headers['sec-websocket-key'];
     const upgrade = req.headers.upgrade;
-    const version = +req.headers['sec-websocket-version'];
+    const version = req.headers['sec-websocket-version'];
 
     if (req.method !== 'GET') {
       const message = 'Invalid HTTP method';
-      abortHandshakeOrEmitwsClientError(this, req, socket, 405, message);
+      abortHandshakeOrEmitwsClientError(this, req, socket, 405, message, {
+        Allow: 'GET'
+      });
       return;
     }
 
@@ -39786,7 +41375,7 @@ class WebSocketServer extends EventEmitter {
       return;
     }
 
-    if (version !== 13 && version !== 8) {
+    if (version !== '13' && version !== '8') {
       const message = 'Missing or invalid Sec-WebSocket-Version header';
       abortHandshakeOrEmitwsClientError(this, req, socket, 400, message, {
         'Sec-WebSocket-Version': '13, 8'
@@ -39846,7 +41435,7 @@ class WebSocketServer extends EventEmitter {
     if (this.options.verifyClient) {
       const info = {
         origin:
-          req.headers[`${version === 8 ? 'sec-websocket-origin' : 'origin'}`],
+          req.headers[`${version === '8' ? 'sec-websocket-origin' : 'origin'}`],
         secure: !!(req.socket.authorized || req.socket.encrypted),
         req
       };
@@ -40095,6 +41684,7 @@ const EventEmitter = __webpack_require__(4434);
 const https = __webpack_require__(5692);
 const http = __webpack_require__(8611);
 const net = __webpack_require__(9278);
+const querystring = __webpack_require__(3480);
 const tls = __webpack_require__(4756);
 const { randomBytes, createHash } = __webpack_require__(6982);
 const { Duplex, Readable } = __webpack_require__(2203);
@@ -40164,22 +41754,42 @@ class WebSocket extends EventEmitter {
       this._redirects = 0;
 
       if (protocols === undefined) {
-        protocols = [];
+        if (!options || options.protocols === undefined) {
+          protocols = [];
+        } else if (Array.isArray(options.protocols)) {
+          protocols = options.protocols;
+        } else {
+          protocols = [options.protocols];
+        }
       } else if (!Array.isArray(protocols)) {
         if (typeof protocols === 'object' && protocols !== null) {
           options = protocols;
-          protocols = [];
+
+          if (options.protocols === undefined) {
+            protocols = [];
+          } else if (Array.isArray(options.protocols)) {
+            protocols = options.protocols;
+          } else {
+            protocols = [options.protocols];
+          }
         } else {
           protocols = [protocols];
         }
       }
 
-      initAsClient(this, address, protocols, options);
+      options = initAsClient(this, address, protocols, options);
     } else {
-      this._autoPong = options.autoPong;
-      this._closeTimeout = options.closeTimeout;
       this._isServer = true;
     }
+
+    if (options.autoPong) {
+      this._autoPong = true;
+      this._autoPongComplete = () => autoPongComplete(this);
+      this._pendingAutoPongs = 0;
+      this._maxPendingAutoPongs = options.maxPendingAutoPongs | 0;
+    }
+
+    this._closeTimeout = options.closeTimeout;
   }
 
   /**
@@ -40407,7 +42017,6 @@ class WebSocket extends EventEmitter {
       return;
     }
 
-    this._readyState = WebSocket.CLOSING;
     this._sender.close(code, data, !this._isServer, (err) => {
       //
       // This error is handled by the `'error'` listener on the socket. We only
@@ -40425,6 +42034,7 @@ class WebSocket extends EventEmitter {
       }
     });
 
+    this._readyState = WebSocket.CLOSING;
     setCloseTimer(this);
   }
 
@@ -40741,6 +42351,8 @@ module.exports = WebSocket;
  *     fragments
  * @param {Number} [options.maxPayload=104857600] The maximum allowed message
  *     size
+ * @param {Number} [options.maxPendingAutoPongs=60] The maximum number of
+ *     pending automatic pongs
  * @param {Number} [options.maxRedirects=10] The maximum number of redirects
  *     allowed
  * @param {String} [options.origin] Value of the `Origin` or
@@ -40751,6 +42363,7 @@ module.exports = WebSocket;
  *     `Sec-WebSocket-Version` header
  * @param {Boolean} [options.skipUTF8Validation=false] Specifies whether or
  *     not to skip UTF-8 validation for text and close messages
+ * @return {Object} The resolved options object used for initialization
  * @private
  */
 function initAsClient(websocket, address, protocols, options) {
@@ -40762,6 +42375,7 @@ function initAsClient(websocket, address, protocols, options) {
     maxBufferedChunks: 256 * 1024,
     maxFragments: 16 * 1024,
     maxPayload: 100 * 1024 * 1024,
+    maxPendingAutoPongs: 60,
     skipUTF8Validation: false,
     perMessageDeflate: true,
     followRedirects: false,
@@ -40770,15 +42384,13 @@ function initAsClient(websocket, address, protocols, options) {
     socketPath: undefined,
     hostname: undefined,
     protocol: undefined,
+    protocols: undefined,
     timeout: undefined,
     method: 'GET',
     host: undefined,
     path: undefined,
     port: undefined
   };
-
-  websocket._autoPong = opts.autoPong;
-  websocket._closeTimeout = opts.closeTimeout;
 
   if (!protocolVersions.includes(opts.protocolVersion)) {
     throw new RangeError(
@@ -40799,10 +42411,9 @@ function initAsClient(websocket, address, protocols, options) {
     }
   }
 
-  if (parsedUrl.protocol === 'http:') {
-    parsedUrl.protocol = 'ws:';
-  } else if (parsedUrl.protocol === 'https:') {
-    parsedUrl.protocol = 'wss:';
+  if (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') {
+    parsedUrl = new URL(parsedUrl);
+    parsedUrl.protocol = parsedUrl.protocol === 'http:' ? 'ws:' : 'wss:';
   }
 
   websocket._url = parsedUrl.href;
@@ -40890,14 +42501,22 @@ function initAsClient(websocket, address, protocols, options) {
     }
   }
   if (parsedUrl.username || parsedUrl.password) {
-    opts.auth = `${parsedUrl.username}:${parsedUrl.password}`;
+    const username = querystring.unescape(parsedUrl.username);
+    const password = querystring.unescape(parsedUrl.password);
+
+    opts.auth = `${username}:${password}`;
   }
 
   if (isIpcUrl) {
-    const parts = opts.path.split(':');
+    const i = opts.path.indexOf(':');
 
-    opts.socketPath = parts[0];
-    opts.path = parts[1];
+    if (i === -1) {
+      opts.socketPath = opts.path;
+      opts.path = '';
+    } else {
+      opts.socketPath = opts.path.slice(0, i);
+      opts.path = opts.path.slice(i + 1);
+    }
   }
 
   let req;
@@ -40956,7 +42575,19 @@ function initAsClient(websocket, address, protocols, options) {
         'Basic ' + Buffer.from(opts.auth).toString('base64');
     }
 
-    req = websocket._req = request(opts);
+    try {
+      req = websocket._req = request(opts);
+    } catch (err) {
+      if (websocket._redirects === 0) throw err;
+
+      //
+      // The request is created in a listener of the `'response'` event when
+      // following a redirect. Emit the error instead of throwing it as it could
+      // not be caught otherwise.
+      //
+      emitErrorAndClose(websocket, err);
+      return;
+    }
 
     if (websocket._redirects) {
       //
@@ -40987,7 +42618,19 @@ function initAsClient(websocket, address, protocols, options) {
     emitErrorAndClose(websocket, err);
   });
 
+  req.on('information', (info) => {
+    if (req[kAborted]) return;
+
+    abortHandshake(
+      websocket,
+      req,
+      `Unexpected server response: ${info.statusCode}`
+    );
+  });
+
   req.on('response', (res) => {
+    if (req[kAborted]) return;
+
     const location = res.headers.location;
     const statusCode = res.statusCode;
 
@@ -41025,6 +42668,8 @@ function initAsClient(websocket, address, protocols, options) {
   });
 
   req.on('upgrade', (res, socket, head) => {
+    if (req[kAborted]) return;
+
     websocket.emit('upgrade', res);
 
     //
@@ -41130,13 +42775,15 @@ function initAsClient(websocket, address, protocols, options) {
   } else {
     req.end();
   }
+
+  return opts;
 }
 
 /**
  * Emit the `'error'` and `'close'` events.
  *
  * @param {WebSocket} websocket The WebSocket instance
- * @param {Error} The error to emit
+ * @param {Error} err The error to emit
  * @private
  */
 function emitErrorAndClose(websocket, err) {
@@ -41258,8 +42905,19 @@ function receiverOnConclude(code, reason) {
   const websocket = this[kWebSocket];
 
   websocket._closeFrameReceived = true;
-  websocket._closeMessage = reason;
   websocket._closeCode = code;
+
+  //
+  // The reason is a view into the buffer the socket delivered. Copy it so that
+  // the `WebSocket` does not keep that buffer alive. The copy is not pooled
+  // because a pooled one would keep the pool alive in the same way.
+  //
+  if (reason.length === 0) {
+    websocket._closeMessage = EMPTY_BUFFER;
+  } else {
+    websocket._closeMessage = Buffer.allocUnsafeSlow(reason.length);
+    websocket._closeMessage.set(reason);
+  }
 
   if (websocket._socket[kWebSocket] === undefined) return;
 
@@ -41337,8 +42995,29 @@ function receiverOnMessage(data, isBinary) {
 function receiverOnPing(data) {
   const websocket = this[kWebSocket];
 
-  if (websocket._autoPong) websocket.pong(data, !this._isServer, NOOP);
+  if (websocket._autoPong && websocket.readyState === WebSocket.OPEN) {
+    if (
+      websocket._maxPendingAutoPongs > 0 &&
+      websocket._pendingAutoPongs >= websocket._maxPendingAutoPongs
+    ) {
+      websocket.terminate();
+    } else {
+      websocket._pendingAutoPongs++;
+      websocket.pong(data, !this._isServer, websocket._autoPongComplete);
+    }
+  }
+
   websocket.emit('ping', data);
+}
+
+/**
+ * The callback for automatic pong responses.
+ *
+ * @param {WebSocket} websocket The WebSocket instance
+ * @private
+ */
+function autoPongComplete(websocket) {
+  websocket._pendingAutoPongs--;
 }
 
 /**
@@ -41364,7 +43043,7 @@ function resume(stream) {
 /**
  * The `Sender` error event handler.
  *
- * @param {Error} The error
+ * @param {Error} err The error
  * @private
  */
 function senderOnError(err) {
