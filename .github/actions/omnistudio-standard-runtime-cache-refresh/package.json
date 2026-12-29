@@ -11,7 +11,7 @@
     "test:omnistudio-cache-refresh": "node --test tests/*.test.mjs"
   },
   "dependencies": {
-    "puppeteer-core": "^24.0.0"
+    "puppeteer-core": "^26.3.0"
   },
   "devDependencies": {
     "@vercel/ncc": "^0.38.3"
