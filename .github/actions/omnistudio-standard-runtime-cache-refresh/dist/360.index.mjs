@@ -1,8 +1,8 @@
-export const id = 409;
-export const ids = [409];
+export const id = 360;
+export const ids = [360];
 export const modules = {
 
-/***/ 409:
+/***/ 360:
 /***/ ((__unused_webpack___webpack_module__, __webpack_exports__, __webpack_require__) => {
 
 
@@ -11,8 +11,10 @@ __webpack_require__.d(__webpack_exports__, {
   "default": () => (/* binding */ yargs)
 });
 
-// EXTERNAL MODULE: ./node_modules/yargs/lib/platform-shims/esm.mjs + 7 modules
-var esm = __webpack_require__(7993);
+// UNUSED EXPORTS: module.exports
+
+// EXTERNAL MODULE: ./node_modules/yargs/lib/platform-shims/esm.mjs + 17 modules
+var esm = __webpack_require__(2557);
 ;// CONCATENATED MODULE: ./node_modules/yargs/build/lib/typings/common-types.js
 function assertNotStrictEqual(actual, expected, shim, message) {
     shim.assert.notStrictEqual(actual, expected, message);
@@ -240,20 +242,7 @@ function isFunction(arg) {
     return typeof arg === 'function';
 }
 
-;// CONCATENATED MODULE: ./node_modules/yargs/build/lib/utils/which-module.js
-function whichModule(exported) {
-    if (typeof require === 'undefined')
-        return null;
-    for (let i = 0, files = Object.keys(require.cache), mod; i < files.length; i++) {
-        mod = require.cache[files[i]];
-        if (mod.exports === exported)
-            return mod;
-    }
-    return null;
-}
-
 ;// CONCATENATED MODULE: ./node_modules/yargs/build/lib/command.js
-
 
 
 
@@ -274,23 +263,60 @@ class CommandInstance {
     }
     addDirectory(dir, req, callerFile, opts) {
         opts = opts || {};
-        if (typeof opts.recurse !== 'boolean')
-            opts.recurse = false;
+        this.requireCache.add(callerFile);
+        const fullDirPath = this.shim.path.resolve(this.shim.path.dirname(callerFile), dir);
+        const files = this.shim.readdirSync(fullDirPath, {
+            recursive: opts.recurse ? true : false,
+        });
         if (!Array.isArray(opts.extensions))
             opts.extensions = ['js'];
-        const parentVisit = typeof opts.visit === 'function' ? opts.visit : (o) => o;
-        opts.visit = (obj, joined, filename) => {
-            const visited = parentVisit(obj, joined, filename);
-            if (visited) {
-                if (this.requireCache.has(joined))
-                    return visited;
-                else
-                    this.requireCache.add(joined);
-                this.addHandler(visited);
+        const visit = typeof opts.visit === 'function' ? opts.visit : (o) => o;
+        for (const fileb of files) {
+            const file = fileb.toString();
+            if (opts.exclude) {
+                let exclude = false;
+                if (typeof opts.exclude === 'function') {
+                    exclude = opts.exclude(file);
+                }
+                else {
+                    exclude = opts.exclude.test(file);
+                }
+                if (exclude)
+                    continue;
             }
-            return visited;
-        };
-        this.shim.requireDirectory({ require: req, filename: callerFile }, dir, opts);
+            if (opts.include) {
+                let include = false;
+                if (typeof opts.include === 'function') {
+                    include = opts.include(file);
+                }
+                else {
+                    include = opts.include.test(file);
+                }
+                if (!include)
+                    continue;
+            }
+            let supportedExtension = false;
+            for (const ext of opts.extensions) {
+                if (file.endsWith(ext))
+                    supportedExtension = true;
+            }
+            if (supportedExtension) {
+                const joined = this.shim.path.join(fullDirPath, file);
+                const module = req(joined);
+                const extendableModule = Object.create(null, Object.getOwnPropertyDescriptors({ ...module }));
+                const visited = visit(extendableModule, joined, file);
+                if (visited) {
+                    if (this.requireCache.has(joined))
+                        continue;
+                    else
+                        this.requireCache.add(joined);
+                    if (!extendableModule.command) {
+                        extendableModule.command = this.shim.path.basename(joined, this.shim.path.extname(joined));
+                    }
+                    this.addHandler(extendableModule);
+                }
+            }
+        }
     }
     addHandler(cmd, description, builder, handler, commandMiddleware, deprecated) {
         let aliases = [];
@@ -309,7 +335,10 @@ class CommandInstance {
         else if (isCommandHandlerDefinition(cmd)) {
             let command = Array.isArray(cmd.command) || typeof cmd.command === 'string'
                 ? cmd.command
-                : this.moduleName(cmd);
+                : null;
+            if (command === null) {
+                throw new Error(`No command name given for module: ${this.shim.inspect(cmd)}`);
+            }
             if (cmd.aliases)
                 command = [].concat(command).concat(cmd.aliases);
             this.addHandler(command, this.extractDesc(cmd), cmd.builder, cmd.handler, cmd.middlewares, cmd.deprecated);
@@ -640,15 +669,6 @@ class CommandInstance {
             });
         }
         return undefined;
-    }
-    moduleName(obj) {
-        const mod = whichModule(obj);
-        if (!mod)
-            throw new Error(`No command name given for module: ${this.shim.inspect(obj)}`);
-        return this.commandFromFilename(mod.filename);
-    }
-    commandFromFilename(filename) {
-        return this.shim.path.basename(filename, this.shim.path.extname(filename));
     }
     extractDesc({ describe, description, desc }) {
         for (const test of [describe, description, desc]) {
@@ -1331,9 +1351,10 @@ _{{app_name}}_yargs_completions()
     args=("\${COMP_WORDS[@]}")
 
     # ask yargs to generate completions.
-    type_list=$({{app_path}} --get-yargs-completions "\${args[@]}")
-
-    COMPREPLY=( $(compgen -W "\${type_list}" -- \${cur_word}) )
+    # see https://stackoverflow.com/a/40944195/7080036 for the spaces-handling awk
+    mapfile -t type_list < <({{app_path}} --get-yargs-completions "\${args[@]}")
+    mapfile -t COMPREPLY < <(compgen -W "$( printf '%q ' "\${type_list[@]}" )" -- "\${cur_word}" |
+        awk '/ / { print "\\""$0"\\"" } /^[^ ]+$/ { print $0 }')
 
     # if no match was found, fall back to filename completion
     if [ \${#COMPREPLY[@]} -eq 0 ]; then
@@ -1359,9 +1380,26 @@ _{{app_name}}_yargs_completions()
   local si=$IFS
   IFS=$'\n' reply=($(COMP_CWORD="$((CURRENT-1))" COMP_LINE="$BUFFER" COMP_POINT="$CURSOR" {{app_path}} --get-yargs-completions "\${words[@]}"))
   IFS=$si
-  _describe 'values' reply
+  if [[ \${#reply} -gt 0 ]]; then
+    _describe 'values' reply
+  else
+    _default
+  fi
 }
-compdef _{{app_name}}_yargs_completions {{app_name}}
+if [[ "\${zsh_eval_context[-1]}" == "loadautofunc" ]]; then
+  _{{app_name}}_yargs_completions "$@"
+else
+  compdef _{{app_name}}_yargs_completions {{app_name}}
+fi
+###-end-{{app_name}}-completions-###
+`;
+const completionFishTemplate = `###-begin-{{app_name}}-completions-###
+#
+# yargs command completion script
+#
+# Installation: {{app_path}} {{completion_command}} > ~/.config/fish/completions/{{app_name}}.fish
+#
+complete -f -c {{app_name}} -a '({{app_path}} --get-yargs-completions (commandline -o)[2..-1])'
 ###-end-{{app_name}}-completions-###
 `;
 
@@ -1373,7 +1411,7 @@ compdef _{{app_name}}_yargs_completions {{app_name}}
 
 class Completion {
     constructor(yargs, usage, command, shim) {
-        var _a, _b, _c;
+        var _a, _b, _c, _d, _e;
         this.yargs = yargs;
         this.usage = usage;
         this.command = command;
@@ -1385,6 +1423,7 @@ class Completion {
         this.zshShell =
             (_c = (((_a = this.shim.getEnv('SHELL')) === null || _a === void 0 ? void 0 : _a.includes('zsh')) ||
                 ((_b = this.shim.getEnv('ZSH_NAME')) === null || _b === void 0 ? void 0 : _b.includes('zsh')))) !== null && _c !== void 0 ? _c : false;
+        this.fishShell = (_e = (_d = this.shim.getEnv('SHELL')) === null || _d === void 0 ? void 0 : _d.includes('fish')) !== null && _e !== void 0 ? _e : false;
     }
     defaultCompletion(args, argv, current, done) {
         const handlers = this.command.getCommandHandlers();
@@ -1416,12 +1455,15 @@ class Completion {
             this.usage.getCommands().forEach(usageCommand => {
                 const commandName = parseCommand(usageCommand[0]).cmd;
                 if (args.indexOf(commandName) === -1) {
-                    if (!this.zshShell) {
-                        completions.push(commandName);
+                    const desc = usageCommand[1] || '';
+                    if (this.fishShell) {
+                        completions.push(commandName + '\t' + desc);
+                    }
+                    else if (this.zshShell) {
+                        completions.push(commandName.replace(/:/g, '\\:') + ':' + desc);
                     }
                     else {
-                        const desc = usageCommand[1] || '';
-                        completions.push(commandName.replace(/:/g, '\\:') + ':' + desc);
+                        completions.push(commandName);
                     }
                 }
             });
@@ -1433,13 +1475,15 @@ class Completion {
             const options = this.yargs.getOptions();
             const positionalKeys = this.yargs.getGroups()[this.usage.getPositionalGroupName()] || [];
             Object.keys(options.key).forEach(key => {
-                const negable = !!options.configuration['boolean-negation'] &&
-                    options.boolean.includes(key);
+                const booleanNegation = options.configuration['boolean-negation'];
+                const canNegate = booleanNegation !== false && options.boolean.includes(key);
+                const completeNegated = canNegate &&
+                    (booleanNegation === true || current.startsWith('--no-'));
                 const isPositionalKey = positionalKeys.includes(key);
                 if (!isPositionalKey &&
                     !options.hiddenOptions.includes(key) &&
-                    !this.argsContainKey(args, key, negable)) {
-                    this.completeOptionKey(key, completions, current, negable && !!options.default[key]);
+                    !this.argsContainKey(args, key, canNegate)) {
+                    this.completeOptionKey(key, completions, current, completeNegated);
                 }
             });
         }
@@ -1448,7 +1492,12 @@ class Completion {
         if (this.previousArgHasChoices(args)) {
             const choices = this.getPreviousArgChoices(args);
             if (choices && choices.length > 0) {
-                completions.push(...choices.map(c => c.replace(/:/g, '\\:')));
+                if (this.fishShell) {
+                    completions.push(...choices);
+                }
+                else {
+                    completions.push(...choices.map(c => c.replace(/:/g, '\\:')));
+                }
             }
         }
     }
@@ -1468,7 +1517,12 @@ class Completion {
         const choices = this.yargs.getOptions().choices[positionalKey] || [];
         for (const choice of choices) {
             if (choice.startsWith(current)) {
-                completions.push(choice.replace(/:/g, '\\:'));
+                if (this.fishShell) {
+                    completions.push(choice);
+                }
+                else {
+                    completions.push(choice.replace(/:/g, '\\:'));
+                }
             }
         }
     }
@@ -1522,7 +1576,7 @@ class Completion {
     completeOptionKey(key, completions, current, negable) {
         var _a, _b, _c, _d;
         let keyWithDesc = key;
-        if (this.zshShell) {
+        if (this.zshShell || this.fishShell) {
             const descs = this.usage.getDescriptions();
             const aliasKey = (_b = (_a = this === null || this === void 0 ? void 0 : this.aliases) === null || _a === void 0 ? void 0 : _a[key]) === null || _b === void 0 ? void 0 : _b.find(alias => {
                 const desc = descs[alias];
@@ -1530,14 +1584,22 @@ class Completion {
             });
             const descFromAlias = aliasKey ? descs[aliasKey] : undefined;
             const desc = (_d = (_c = descs[key]) !== null && _c !== void 0 ? _c : descFromAlias) !== null && _d !== void 0 ? _d : '';
-            keyWithDesc = `${key.replace(/:/g, '\\:')}:${desc
+            const cleanedDesc = desc
                 .replace('__yargsString__:', '')
-                .replace(/(\r\n|\n|\r)/gm, ' ')}`;
+                .replace(/(\r\n|\n|\r)/gm, ' ');
+            if (this.fishShell) {
+                keyWithDesc = `${key}\t${cleanedDesc}`;
+            }
+            else {
+                keyWithDesc = `${key.replace(/:/g, '\\:')}:${cleanedDesc}`;
+            }
         }
         const startsByTwoDashes = (s) => /^--/.test(s);
         const isShortOption = (s) => /^[^0-9]$/.test(s);
         const dashes = !startsByTwoDashes(current) && isShortOption(key) ? '-' : '--';
-        completions.push(dashes + keyWithDesc);
+        if (!current.startsWith('--no-')) {
+            completions.push(dashes + keyWithDesc);
+        }
         if (negable) {
             completions.push(dashes + 'no-' + keyWithDesc);
         }
@@ -1583,9 +1645,16 @@ class Completion {
             : completionFunction(argv);
     }
     generateCompletionScript($0, cmd) {
-        let script = this.zshShell
-            ? completionZshTemplate
-            : completionShTemplate;
+        let script;
+        if (this.zshShell) {
+            script = completionZshTemplate;
+        }
+        else if (this.fishShell) {
+            script = completionFishTemplate;
+        }
+        else {
+            script = completionShTemplate;
+        }
         const name = this.shim.path.basename($0);
         if ($0.match(/\.js$/))
             $0 = `./${$0}`;
@@ -1667,7 +1736,7 @@ function validation(yargs, usage, shim) {
                     usage.fail(demandedCommands._.minMsg
                         ? demandedCommands._.minMsg
                             .replace(/\$0/g, _s.toString())
-                            .replace(/\$1/, demandedCommands._.min.toString())
+                            .replace(/\$1/g, demandedCommands._.min.toString())
                         : null);
                 }
                 else {
@@ -1679,7 +1748,7 @@ function validation(yargs, usage, shim) {
                     usage.fail(demandedCommands._.maxMsg
                         ? demandedCommands._.maxMsg
                             .replace(/\$0/g, _s.toString())
-                            .replace(/\$1/, demandedCommands._.max.toString())
+                            .replace(/\$1/g, demandedCommands._.max.toString())
                         : null);
                 }
                 else {
@@ -2031,6 +2100,7 @@ const kRunYargsParserAndExecuteCommands = Symbol('runYargsParserAndExecuteComman
 const kRunValidation = Symbol('runValidation');
 const kSetHasOutput = Symbol('setHasOutput');
 const kTrackManuallySetKeys = Symbol('kTrackManuallySetKeys');
+const DEFAULT_LOCALE = 'en_US';
 class YargsInstance {
     constructor(processArgs = [], cwd, parentRequire, shim) {
         this.customScriptName = false;
@@ -2083,6 +2153,7 @@ class YargsInstance {
         __classPrivateFieldSet(this, _YargsInstance_options, __classPrivateFieldGet(this, _YargsInstance_options, "f"), "f");
         __classPrivateFieldGet(this, _YargsInstance_options, "f").showHiddenOpt = __classPrivateFieldGet(this, _YargsInstance_defaultShowHiddenOpt, "f");
         __classPrivateFieldSet(this, _YargsInstance_logger, this[kCreateLogger](), "f");
+        __classPrivateFieldGet(this, _YargsInstance_shim, "f").y18n.setLocale(DEFAULT_LOCALE);
     }
     addHelpOpt(opt, msg) {
         const defaultHelpOpt = 'help';
@@ -2103,8 +2174,10 @@ class YargsInstance {
     }
     addShowHiddenOpt(opt, msg) {
         argsert('[string|boolean] [string]', [opt, msg], arguments.length);
-        if (opt === false && msg === undefined)
+        if (opt === false && msg === undefined) {
+            __classPrivateFieldGet(this, _YargsInstance_options, "f").showHiddenOpt = '';
             return this;
+        }
         const showHiddenOpt = typeof opt === 'string' ? opt : __classPrivateFieldGet(this, _YargsInstance_defaultShowHiddenOpt, "f");
         this.boolean(showHiddenOpt);
         this.describe(showHiddenOpt, msg || __classPrivateFieldGet(this, _YargsInstance_usage, "f").deferY18nLookup('Show hidden options'));
@@ -2176,31 +2249,26 @@ class YargsInstance {
         if (!value) {
             throw new yerror/* YError */.w('coerce callback must be provided');
         }
-        __classPrivateFieldGet(this, _YargsInstance_options, "f").key[keys] = true;
+        const coerceKey = keys;
+        __classPrivateFieldGet(this, _YargsInstance_options, "f").key[coerceKey] = true;
         __classPrivateFieldGet(this, _YargsInstance_globalMiddleware, "f").addCoerceMiddleware((argv, yargs) => {
-            let aliases;
-            const shouldCoerce = Object.prototype.hasOwnProperty.call(argv, keys);
-            if (!shouldCoerce) {
+            var _a;
+            const coerceKeyAliases = (_a = yargs.getAliases()[coerceKey]) !== null && _a !== void 0 ? _a : [];
+            const argvKeys = [coerceKey, ...coerceKeyAliases].filter(key => Object.prototype.hasOwnProperty.call(argv, key));
+            if (argvKeys.length === 0) {
                 return argv;
             }
             return maybeAsyncResult(() => {
-                aliases = yargs.getAliases();
-                return value(argv[keys]);
+                return value(argv[argvKeys[0]]);
             }, (result) => {
-                argv[keys] = result;
-                const stripAliased = yargs
-                    .getInternalMethods()
-                    .getParserConfiguration()['strip-aliased'];
-                if (aliases[keys] && stripAliased !== true) {
-                    for (const alias of aliases[keys]) {
-                        argv[alias] = result;
-                    }
-                }
+                argvKeys.forEach(key => {
+                    argv[key] = result;
+                });
                 return argv;
             }, (err) => {
                 throw new yerror/* YError */.w(err.message);
             });
-        }, keys);
+        }, coerceKey);
         return this;
     }
     conflicts(key1, key2) {
@@ -3000,7 +3068,7 @@ class YargsInstance {
     [kGetDollarZero]() {
         let $0 = '';
         let default$0;
-        if (/\b(node|iojs|electron)(\.exe)?$/.test(__classPrivateFieldGet(this, _YargsInstance_shim, "f").process.argv()[0])) {
+        if (/\b(node|iojs|electron|bun)(\.exe)?$/.test(__classPrivateFieldGet(this, _YargsInstance_shim, "f").process.argv()[0])) {
             default$0 = __classPrivateFieldGet(this, _YargsInstance_shim, "f").process.argv().slice(1, 2);
         }
         else {
@@ -3058,7 +3126,7 @@ class YargsInstance {
         let obj = {};
         try {
             let startDir = rootPath || __classPrivateFieldGet(this, _YargsInstance_shim, "f").mainFilename;
-            if (!rootPath && __classPrivateFieldGet(this, _YargsInstance_shim, "f").path.extname(startDir)) {
+            if (__classPrivateFieldGet(this, _YargsInstance_shim, "f").path.extname(startDir)) {
                 startDir = __classPrivateFieldGet(this, _YargsInstance_shim, "f").path.dirname(startDir);
             }
             const pkgJsonPath = __classPrivateFieldGet(this, _YargsInstance_shim, "f").findUp(startDir, (dir, names) => {
@@ -3090,7 +3158,9 @@ class YargsInstance {
     }
     [kPopulateParserHintArrayDictionary](builder, type, key, value) {
         this[kPopulateParserHintDictionary](builder, type, key, value, (type, key, value) => {
-            __classPrivateFieldGet(this, _YargsInstance_options, "f")[type][key] = (__classPrivateFieldGet(this, _YargsInstance_options, "f")[type][key] || []).concat(value);
+            const merged = (__classPrivateFieldGet(this, _YargsInstance_options, "f")[type][key] || []).concat(value);
+            __classPrivateFieldGet(this, _YargsInstance_options, "f")[type][key] =
+                type === 'choices' ? [...new Set(merged)] : merged;
         });
     }
     [kPopulateParserHintDictionary](builder, type, key, value, singleKeyHandler) {
@@ -3288,6 +3358,7 @@ class YargsInstance {
         return __classPrivateFieldGet(this, _YargsInstance_shim, "f").path.relative(base, dir);
     }
     [kRunYargsParserAndExecuteCommands](args, shortCircuit, calledFromCommand, commandIndex = 0, helpOnly = false) {
+        var _a, _b, _c, _d;
         let skipValidation = !!calledFromCommand || helpOnly;
         args = args || __classPrivateFieldGet(this, _YargsInstance_processArgs, "f");
         __classPrivateFieldGet(this, _YargsInstance_options, "f").__ = __classPrivateFieldGet(this, _YargsInstance_shim, "f").y18n.__;
@@ -3333,7 +3404,12 @@ class YargsInstance {
             }
             __classPrivateFieldSet(this, _YargsInstance_isGlobalContext, false, "f");
             const handlerKeys = __classPrivateFieldGet(this, _YargsInstance_command, "f").getCommands();
-            const requestCompletions = __classPrivateFieldGet(this, _YargsInstance_completion, "f").completionKey in argv;
+            const requestCompletions = ((_a = __classPrivateFieldGet(this, _YargsInstance_completion, "f")) === null || _a === void 0 ? void 0 : _a.completionKey)
+                ? [
+                    (_b = __classPrivateFieldGet(this, _YargsInstance_completion, "f")) === null || _b === void 0 ? void 0 : _b.completionKey,
+                    ...((_d = this.getAliases()[(_c = __classPrivateFieldGet(this, _YargsInstance_completion, "f")) === null || _c === void 0 ? void 0 : _c.completionKey]) !== null && _d !== void 0 ? _d : []),
+                ].some((key) => Object.prototype.hasOwnProperty.call(argv, key))
+                : false;
             const skipRecommendation = helpOptSet || requestCompletions || helpOnly;
             if (argv._.length) {
                 if (handlerKeys.length) {
@@ -3390,8 +3466,10 @@ class YargsInstance {
                     if (__classPrivateFieldGet(this, _YargsInstance_exitProcess, "f"))
                         setBlocking(true);
                     skipValidation = true;
-                    this.showHelp('log');
-                    this.exit(0);
+                    this.showHelp(message => {
+                        __classPrivateFieldGet(this, _YargsInstance_logger, "f").log(message);
+                        this.exit(0);
+                    });
                 }
                 else if (versionOptSet) {
                     if (__classPrivateFieldGet(this, _YargsInstance_exitProcess, "f"))
@@ -3478,6 +3556,8 @@ function isYargsInstance(y) {
 
 const Yargs = YargsFactory(esm/* default */.A);
 /* harmony default export */ const yargs = (Yargs);
+
+
 
 
 /***/ })
