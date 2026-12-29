@@ -3,7 +3,9 @@
 //   node --test tests/unit/*.test.mjs
 //
 // A validation that ran no Apex tests has no coverage. It must not be reported
-// as 100%, and the coverage gate warns or fails on it per `noTestsRun`.
+// as 100%, and the coverage gate warns or fails on it per `noTestsRun`, except
+// where the test level means no coverage is due (NoTestRun, or a change-scoped
+// level with no Apex in the change).
 
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -126,6 +128,116 @@ test("coverage gate: measured coverage below the minimum still fails", () => {
   const r = gate({ COVERAGE: "60" });
   assert.notEqual(r.status, 0);
   assert.match(r.log, /below the required minimum/);
+});
+
+test("coverage gate: an unknown noTestsRun value fails closed even when nothing needs checking", () => {
+  const r = gate({ COVERAGE: "none", NO_TESTS_RUN: "maybe", TEST_LEVEL: "NoTestRun" });
+  assert.notEqual(r.status, 0);
+  assert.match(r.log, /noTestsRun must be 'warn' or 'fail'/);
+});
+
+for (const level of ["RunSpecifiedTests", "RunRelevantTests"]) {
+  test(`coverage gate: ${level} with no Apex in the change passes quietly`, () => {
+    for (const COVERAGE of ["none", "40"]) {
+      const r = gate({ COVERAGE, NO_TESTS_RUN: "fail", TEST_LEVEL: level, HAS_APEX: "false" });
+      assert.equal(r.status, 0, r.log);
+      assert.doesNotMatch(r.log, /::(warning|error)/);
+      assert.match(r.log, /no Apex classes or triggers/);
+      assert.equal(r.summary, "");
+    }
+  });
+
+  test(`coverage gate: ${level} with Apex and no tests warns, or fails with noTestsRun 'fail'`, () => {
+    const w = gate({ COVERAGE: "none", TEST_LEVEL: level, HAS_APEX: "true" });
+    assert.equal(w.status, 0, w.log);
+    assert.match(w.log, /::warning title=No tests ran::This change holds Apex/);
+    const f = gate({ COVERAGE: "none", NO_TESTS_RUN: "fail", TEST_LEVEL: level, HAS_APEX: "true" });
+    assert.notEqual(f.status, 0);
+  });
+
+  test(`coverage gate: ${level} with Apex below the minimum still fails`, () => {
+    const r = gate({ COVERAGE: "60", TEST_LEVEL: level, HAS_APEX: "true" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.log, /below the required minimum/);
+  });
+
+  test(`coverage gate: ${level} checks as before when has-apex is unknown`, () => {
+    const r = gate({ COVERAGE: "none", NO_TESTS_RUN: "fail", TEST_LEVEL: level, HAS_APEX: "" });
+    assert.notEqual(r.status, 0);
+  });
+}
+
+for (const level of ["RunLocalTests", "RunAllTestsInOrg"]) {
+  test(`coverage gate: ${level} checks coverage even when the change has no Apex`, () => {
+    const low = gate({ COVERAGE: "60", TEST_LEVEL: level, HAS_APEX: "false" });
+    assert.notEqual(low.status, 0);
+    const ok = gate({ COVERAGE: "90", TEST_LEVEL: level, HAS_APEX: "false" });
+    assert.equal(ok.status, 0, ok.log);
+    const none = gate({ COVERAGE: "none", TEST_LEVEL: level, HAS_APEX: "false" });
+    assert.equal(none.status, 0, none.log);
+    assert.match(none.log, /::warning title=No tests ran::.*runs the org's tests/);
+  });
+}
+
+// Runs "Prepare sources" against a stub `sf` whose sgd writes `pkg` (and an
+// optional destructive manifest), and returns the step's outputs.
+function prepare({ pkg, destructive = "<Package/>", env = {}, files = {} }) {
+  const ws = tmp("prep-");
+  const g = (...a) => spawnSync("git", a, { cwd: ws, encoding: "utf8" });
+  g("init", "-q");
+  fs.mkdirSync(path.join(ws, "force-app"));
+  fs.writeFileSync(path.join(ws, "force-app", "x.txt"), "x\n");
+  for (const [f, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(ws, f)), { recursive: true });
+    fs.writeFileSync(path.join(ws, f), body);
+  }
+  g("add", ".");
+  g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init");
+  const bin = path.join(ws, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(ws, "pkg.xml"), pkg);
+  fs.writeFileSync(path.join(ws, "destr.xml"), destructive);
+  fs.writeFileSync(path.join(bin, "sf"), `#!/usr/bin/env bash
+mkdir -p changed-sources/package changed-sources/destructiveChanges
+cp "${ws}/pkg.xml" changed-sources/package/package.xml
+cp "${ws}/destr.xml" changed-sources/destructiveChanges/destructiveChanges.xml
+`);
+  fs.chmodSync(path.join(bin, "sf"), 0o755);
+  return run(stepRun("Prepare sources (delta or full branch)", V), {
+    cwd: ws, binDir: bin,
+    env: { SRC_DIR: "force-app", DELTA: "true", ALLOW_DESTRUCTIVE: "false",
+      DELTA_BASE: spawnSync("git", ["rev-parse", "HEAD"], { cwd: ws, encoding: "utf8" }).stdout.trim(), ...env },
+  });
+}
+
+const pkgOf = (...names) => `<Package>${names.map((n) => `<types><members>X</members><name>${n}</name></types>`).join("")}</Package>`;
+
+test("prepare sources: a delta with only a custom field has no Apex", () => {
+  const r = prepare({ pkg: pkgOf("CustomField") });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.output["has-changes"], "true");
+  assert.equal(r.output["has-apex"], "false");
+});
+
+test("prepare sources: a delta with an Apex class or trigger has Apex", () => {
+  assert.equal(prepare({ pkg: pkgOf("CustomField", "ApexClass") }).output["has-apex"], "true");
+  assert.equal(prepare({ pkg: pkgOf("ApexTrigger") }).output["has-apex"], "true");
+});
+
+test("prepare sources: deleted Apex counts only when destructive changes are on", () => {
+  const destructive = pkgOf("ApexClass");
+  assert.equal(prepare({ pkg: pkgOf("CustomField"), destructive }).output["has-apex"], "false");
+  assert.equal(prepare({ pkg: pkgOf("CustomField"), destructive,
+    env: { ALLOW_DESTRUCTIVE: "true" } }).output["has-apex"], "true");
+});
+
+test("prepare sources: full-branch mode looks for Apex files in the source dir", () => {
+  const none = prepare({ pkg: "<Package/>", env: { DELTA: "false" } });
+  assert.equal(none.status, 0, none.log);
+  assert.equal(none.output["has-apex"], "false");
+  const some = prepare({ pkg: "<Package/>", env: { DELTA: "false" },
+    files: { "force-app/main/default/classes/A.cls": "public class A {}\n" } });
+  assert.equal(some.output["has-apex"], "true");
 });
 
 test("prepare sources: nothing changed is shown as a notice and in the run summary (Public #4)", () => {

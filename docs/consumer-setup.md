@@ -487,7 +487,7 @@ e.g. the field gate's `.cairnci/field-policy.json` (see
 | `source-dir`     | `force-app`      | Your SFDX source directory. |
 | `delta`          | `true`           | `true` = only changed metadata (sfdx-git-delta); `false` = whole `source-dir`. See §5d. |
 | `delta-base`     | `last-deploy`    | Where a delta starts. `last-deploy` = the last successful deploy, tracked in the tag `cairnci/deployed/<branch>`; `push` = the previous push (v1.4.0 and earlier). Config key `deltaBase`. See §5d. |
-| `test-level`     | `RunLocalTests`  | `NoTestRun` / `RunSpecifiedTests` / `RunLocalTests` / `RunAllTestsInOrg`. |
+| `test-level`     | `RunLocalTests`  | `NoTestRun` / `RunSpecifiedTests` / `RunRelevantTests` (Beta) / `RunLocalTests` / `RunAllTestsInOrg`. See "Coverage and test levels" below. |
 | `tests`          | `""`             | Space/comma separated classes when `RunSpecifiedTests`. |
 | `node-version`   | `22`             | @salesforce/cli 2.142+ needs Node >= 22.10; sfdx-git-delta needs >= 20. |
 | `sf-cli-version` | `2.142.7`        | Pinned for a reproducible toolchain; moved by the toolchain bump workflow after the compatibility probe passes. npm dist-tag or exact version. |
@@ -499,12 +499,28 @@ e.g. the field gate's `.cairnci/field-policy.json` (see
 | `org-mode`       | `auth-url` (validate only) | `auth-url` = the `SFDX_AUTH_URL` org; `scratch` = a 1-day scratch org from the `DEVHUB_SFDX_AUTH_URL` Dev Hub, deleted after the run. Full-branch only, never quick-deployed. See §5c. |
 | `scratch-def-file` | `config/project-scratch-def.json` (validate only) | Scratch definition file used when `org-mode: scratch`. |
 | `min-coverage`   | `75` (validate only) | Minimum org-wide Apex coverage % required to pass. |
+| `no-tests-run`   | `warn` (validate only) | `warn` / `fail`: what to do when the validation should have run Apex tests but ran none. See "Coverage and test levels" below. |
 | `rule-deploy`    | `false`          | `true` = 3-step path for MatchingRule/DuplicateRule (deactivate → update → activate). Delta mode only. See §5b. |
 | `omnistudio-standard-runtime-first` | `false` (deploy only) | `true` = OmniStudio Standard Runtime content deploys in its own step ahead of the rest. Delta mode only. See §5e. |
 | `allow-destructive-changes` | `false` | `true` = include deleted metadata (destructive changes). Config key `allowDestructiveChanges`. |
 | `config-file`    | `.cairnci/config.json` | Path to the optional JSON config file. |
 | `extensions-config-file` | `.cairnci/extensions.json` | Source-tracked extension hooks. See [extensions](extensions.md). |
 | `cache-toolchain` | `true`          | Cache the installed CLI and sfdx-git-delta in the Actions cache (keyed by OS, architecture and versions). Org auth is never cached. Set `false` on persistent self-hosted runners. See §8. |
+
+### Coverage and test levels
+
+The validate workflow's coverage gate follows the test level, so a change
+with no Apex is never blocked for lacking coverage.
+
+| Test level | What the gate does |
+|---|---|
+| `NoTestRun` | Nothing to check. |
+| `RunLocalTests`, `RunAllTestsInOrg` | The org's tests run whatever the change holds, so coverage is always checked against `min-coverage`, a custom-field-only change included. If no tests ran at all (an org with no local tests), the gate warns, or fails with `no-tests-run: fail`. |
+| `RunSpecifiedTests`, `RunRelevantTests` (Beta) | Tests are scoped to the change. A change with no Apex classes or triggers passes quietly. A change with Apex is checked against `min-coverage`; if no tests ran, the gate warns, or fails with `no-tests-run: fail`. |
+
+Salesforce returns coverage with the validation result whenever tests run, so
+nothing extra needs turning on. In full-branch mode (`delta: false`) "the
+change" is the whole `source-dir`.
 
 ## 8. Runners
 
