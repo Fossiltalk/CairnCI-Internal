@@ -18,6 +18,13 @@ workflows by major tag (e.g. `@v1`); see
 
 ### Added
 
+- **`noTestsRun` config key / `no-tests-run` input on `sf-validate.yml`**
+  (`warn` or `fail`, default `warn`): what the coverage gate does when the
+  validation should have run Apex tests but ran none. Ignored when the test
+  level is `NoTestRun`, and with `RunSpecifiedTests` or `RunRelevantTests`
+  when the change holds no Apex classes or triggers.
+- **`RunRelevantTests` (Beta) test level** is now documented and handled by the
+  coverage gate. Salesforce picks the tests from what the change deploys.
 - **`org-mode: scratch` on `sf-validate.yml`** (inputs `org-mode`,
   `scratch-def-file`; optional secret `DEVHUB_SFDX_AUTH_URL`). Validates
   against a 1-day scratch org created from your Dev Hub, deleted when the job
@@ -88,6 +95,20 @@ workflows by major tag (e.g. `@v1`); see
 
 ### Fixed
 
+- **A validation that ran no tests reported 100% coverage and passed**
+  (CairnCI-Public #7). It now reports coverage as `none` (log: `n/a`), and the
+  coverage gate warns, or fails with `noTestsRun: fail`, and says so in the run
+  summary. How the gate treats a change depends on the test level:
+  `RunLocalTests` and `RunAllTestsInOrg` always check coverage, since the org's
+  tests run whatever the change holds; `RunSpecifiedTests` and
+  `RunRelevantTests` skip the gate quietly when the change has no Apex classes
+  or triggers (a custom field, say); `NoTestRun` never checks.
+- **A validate run with nothing to validate looked like a pass**
+  (CairnCI-Public #4). It now adds a notice on the run page and a line in the
+  run summary.
+- **The setup guide linked to callers that aren't published**
+  (CairnCI-Public #2). Path B now points at `examples/caller-validate.yml` and
+  `examples/caller-deploy.yml`.
 - **A placeholder `SFDX_AUTH_URL` failed late, at login.** Pre-flight now fails
   with a clear message when the secret does not start with `force://`, such as
   the `[REDACTED]` text current CLIs print from `sf org display --verbose`. The
