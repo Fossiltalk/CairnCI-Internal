@@ -7,8 +7,13 @@
 # only after `latest` has passed the integration test, so bumps are test-gated
 # rather than blind. It can still be dispatched manually.
 #
-# PRs created by GITHUB_TOKEN do not trigger CI automatically — the probe has
-# already validated the target version before this runs.
+# TOKEN: the bump edits .github/workflows/sf-validate.yml and sf-deploy.yml.
+# GitHub never lets the built-in GITHUB_TOKEN push changes to workflow files,
+# whatever `permissions:` says, so this job pushes and opens the PR with a
+# CAIRNCI GitHub App token (secrets CAIRNCI_APP_ID / CAIRNCI_APP_PRIVATE_KEY,
+# the same app publish-tag.yml uses). The app must be installed on
+# Fossiltalk/CairnCI-Internal with Contents, Pull requests and Workflows set to
+# Read and write. Unlike GITHUB_TOKEN PRs, PRs the app opens do trigger CI.
 name: Bump SF Toolchain Versions
 
 on:
@@ -24,7 +29,17 @@ jobs:
     name: Check @salesforce/cli + sfdx-git-delta
     runs-on: ubuntu-latest
     steps:
+      - name: Mint a token that can update workflow files
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.CAIRNCI_APP_ID }}
+          private-key: ${{ secrets.CAIRNCI_APP_PRIVATE_KEY }}
+          repositories: CairnCI-Internal
+
       - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app.outputs.token }}
 
       - name: Resolve current and latest versions
         id: versions
@@ -117,7 +132,7 @@ jobs:
         if: steps.versions.outputs.needs_bump == 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           CURRENT_CLI: ${{ steps.versions.outputs.current_cli }}
           LATEST_CLI: ${{ steps.versions.outputs.latest_cli }}
           CURRENT_SGD: ${{ steps.versions.outputs.current_sgd }}
@@ -138,7 +153,7 @@ jobs:
           sfdx-git-delta: ${CURRENT_SGD} -> ${LATEST_SGD}"
 
           if ! git push --force origin "${branch}"; then
-            echo "::error::git push of ${branch} failed. Check that contents: write is actually granted to GITHUB_TOKEN for this run (repo Settings > Actions > General > Workflow permissions)." >&2
+            echo "::error::git push of ${branch} failed. The CAIRNCI GitHub App needs Contents and Workflows set to Read and write, and must be installed on CairnCI-Internal (GitHub > Settings > Developer settings > GitHub Apps > the app > Permissions & events)." >&2
             exit 1
           fi
 
@@ -173,6 +188,6 @@ jobs:
               --label "dependencies" \
               --base main \
               --head "${branch}"; then
-            echo "::error::gh pr create failed. If this repo has 'Allow GitHub Actions to create and approve pull requests' disabled (Settings > Actions > General), enable it — pull-requests: write in this workflow's permissions block cannot override that separate toggle." >&2
+            echo "::error::gh pr create failed. The CAIRNCI GitHub App needs Pull requests set to Read and write on CairnCI-Internal." >&2
             exit 1
           fi
