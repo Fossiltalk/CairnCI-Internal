@@ -1,7 +1,7 @@
 # Handoff: fix the dogfood failures (F1–F13) against v1.4.0
 
 **For:** a coding agent working in `Fossiltalk/CairnCI-Internal`.
-**Source of findings:** [`docs/dogfood-failures.md`](dogfood-failures.md). Read it first.
+**Source of findings:** [`internal/dogfood/dogfood-failures.md`](dogfood-failures.md). Read it first.
 **Baseline:** the consumers (`noraa-consulting/SalesforceGameCenter`,
 `noraa-consulting/SkyTrack`) pin `Fossiltalk/CairnCI-Public@v1.4.0`, using self-hosted
 runners and private repos on GitHub Free, with cross-owner callers. Every line reference

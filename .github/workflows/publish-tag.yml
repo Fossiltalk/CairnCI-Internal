@@ -92,7 +92,13 @@ jobs:
             README.md
             CHANGELOG.md
             .gitignore
-            docs
+            # Public docs by name, not the whole docs/ folder, so a note added
+            # there by mistake can't be published. Internal notes go under
+            # internal/, which is never published.
+            docs/compatibility.md
+            docs/consumer-setup.md
+            docs/extensions.md
+            docs/omnistudio-standard-runtime.md
             examples
             .github/workflows/sf-validate.yml
             .github/workflows/sf-deploy.yml
@@ -132,7 +138,7 @@ jobs:
           # Safety net on top of the allowlist copy: hard-fail if anything
           # outside the intended public shape got staged.
           if git diff --cached --name-only \
-            | grep -Ev '^(LICENSE|NOTICE|README\.md|CHANGELOG\.md|\.gitignore|docs/.*|examples/.*|\.github/workflows/sf-(validate|deploy)\.yml|\.github/actions/extension-caller/.*)$'; then
+            | grep -Ev '^(LICENSE|NOTICE|README\.md|CHANGELOG\.md|\.gitignore|docs/(compatibility|consumer-setup|extensions|omnistudio-standard-runtime)\.md|examples/.*|\.github/workflows/sf-(validate|deploy)\.yml|\.github/actions/extension-caller/.*)$'; then
             echo "::error::Unexpected file staged for public publish (listed above). Aborting." >&2
             exit 1
           fi
