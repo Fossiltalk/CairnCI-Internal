@@ -9,3 +9,7 @@
 *.gif binary
 *.zip binary
 *.jar binary
+
+# Vendored third-party package: keep its bytes exactly as npm ships them, so
+# `npm run build` reproduces it (CI compares) and line endings never churn.
+.github/actions/omnistudio-standard-runtime-cache-refresh/vendor/** -text
