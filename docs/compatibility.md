@@ -24,7 +24,7 @@ using the listed Node.js version. Pin to a `✅ validated` version.
 | `2.151.7` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
 | `2.150.6` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
 | `2.149.9` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
-| `2.148.3` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/32691525090</sub> | 2026-08-24 |
+| `2.148.3` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
 | `2.147.7` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/31995772901</sub> | 2026-08-17 |
 | `2.146.3` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/31359203702</sub> | 2026-08-10 |
 | `2.145.6` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/30794114698</sub> | 2026-08-03 |
