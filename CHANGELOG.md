@@ -31,6 +31,21 @@ workflows by major tag (e.g. `@v1`); see
 
 ### Changed
 
+- **Quick deploy now works on private repositories.** The deploy job requests
+  `actions: read`, which listing the PR's validation artifacts needs there.
+  This resolves the v1.4.0 known limitation (every private-repo deploy fell
+  back to a full deploy with tests).
+
+  **Migration:** a deploy caller job with an explicit `permissions:` block
+  must add `actions: read` (next to `contents: write` and
+  `pull-requests: write`). Otherwise GitHub fails the run before any step
+  starts, with an error like *"The nested job 'deploy' is requesting
+  'actions: read', but is only allowed 'actions: none'"*. Callers without a
+  block are unaffected when the repository's default workflow permissions are
+  the permissive (read and write) setting; with the restricted default the
+  deploy call already needed an explicit block for `contents: write`, so add
+  `actions: read` there. `examples/caller-deploy.yml` and
+  `docs/consumer-setup.md` §5 show the block.
 - **Config file: `delta` is accepted as an alias for `allowDeltaDeploys`.**
   `examples/config.json` shipped `"delta"`, which the resolver never read, so
   `{"delta": false}` silently kept delta mode. If both keys are set,

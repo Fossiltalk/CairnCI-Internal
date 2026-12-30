@@ -205,6 +205,8 @@ affected, which is presumably why this went unnoticed.
 
 **Status (2026-12-10): partly addressed on branch `dogfood/pr-a-security-hygiene` (PR A, not yet opened).** The artifact listing no longer swallows errors: a 403 emits a `::notice::` naming the missing `actions: read`, and other failures are reported too (still falling back to a full deploy). Adding `actions: read` to the deploy job awaits the maintainer's decision (caller-visible permission change: minor with migration note, or next major).
 
+**Status (2026-12-10): decision: ship in a minor release with a migration note.** Implemented on branch `dogfood/pr-f-actions-read` (PR F, stacked on PR E, not yet opened). The deploy job requests `actions: read`; `examples/caller-deploy.yml` and `consumer-setup.md` §5 show the job-level `permissions:` block; the Unreleased CHANGELOG "Changed" entry carries the migration note and the failure symptom. The 403 `::notice::` from PR A stays as the fallback. Not yet run on a private consumer repo.
+
 ---
 
 ## F9 — pinning the reusable workflows does not pin the composite action (severity: medium)

@@ -29,6 +29,15 @@ on:
 jobs:
   deploy:
     uses: Fossiltalk/CairnCI-Public/.github/workflows/sf-deploy.yml@v1
+    # The deploy job needs these three scopes, and a reusable workflow can't get
+    # more than its caller grants: contents/pull-requests: write for
+    # rollback-strategy, actions: read so quick deploy can list the PR's
+    # validation artifacts (private repos). If you set a permissions block, it
+    # must include all three, or GitHub rejects the call before it starts.
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
     with:
       # Branch name == environment name. GitHub Free, private repo: remove (see top).
       environment: ${{ github.ref_name }}

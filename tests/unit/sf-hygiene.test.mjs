@@ -146,3 +146,26 @@ test("sf-deploy.yml: an empty artifact list falls back quietly", () => {
   assert.match(r.stdout, /No validation matches/);
   assert.match(r.output, /^job-id=$/m);
 });
+
+// --- F8: actions: read -----------------------------------------------------------
+test("sf-deploy.yml requests actions: read, and the example caller grants every scope it requests", () => {
+  const scopes = (text) => {
+    const m = text.match(/\n    permissions:\n((?:      [a-z-]+: [a-z]+\n)+)/);
+    assert.ok(m, "no job-level permissions block");
+    return Object.fromEntries(m[1].trim().split("\n").map((l) => l.trim().split(": ")));
+  };
+  const job = scopes(readWorkflow("sf-deploy.yml"));
+  assert.equal(job.actions, "read");
+  const example = scopes(fs.readFileSync(new URL("../../examples/caller-deploy.yml", import.meta.url), "utf8"));
+  assert.deepEqual(example, job);
+});
+
+test("every internal caller of sf-deploy.yml grants actions: read", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url);
+  for (const f of fs.readdirSync(dir)) {
+    const text = fs.readFileSync(new URL(f, dir), "utf8");
+    if (!/uses: \.\/\.github\/workflows\/sf-deploy\.yml/.test(text)) continue;
+    if (!/^permissions:|^    permissions:/m.test(text)) continue;
+    assert.match(text, /^\s+actions: read/m, `${f} sets permissions but not actions: read`);
+  }
+});
