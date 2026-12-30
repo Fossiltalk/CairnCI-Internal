@@ -14,6 +14,11 @@
 # validate jobs fail and this workflow goes red (that's the signal), while the
 # record/publish job still runs via `if: always()`.
 #
+# Re-probing an older version: dispatch with `cli-version` set (for example to
+# re-check a version recorded as failing while the org login was broken). That
+# run tests the named version instead of latest, records the result, and never
+# triggers a bump.
+#
 # NOTE: the record step pushes compatibility.json + docs/compatibility.md to
 # CairnCI-Internal's main. If main is protected against direct pushes by
 # github-actions[bot], grant the bot an exception or swap GITHUB_TOKEN for a PAT.
@@ -23,6 +28,12 @@ on:
   schedule:
     - cron: "0 4 * * 1" # Mondays 04:00 UTC — ahead of the (now probe-gated) bump
   workflow_dispatch:
+    inputs:
+      cli-version:
+        description: "Exact @salesforce/cli version to probe instead of latest (e.g. 2.150.6). Recorded, never bumped."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write # commit compatibility files to main
@@ -45,9 +56,24 @@ jobs:
       - name: Resolve versions
         id: v
         shell: bash
+        env:
+          REQUESTED: ${{ inputs.cli-version }}
         run: |
           set -euo pipefail
-          latest_cli="$(npm view @salesforce/cli version)"
+          if [ -n "${REQUESTED:-}" ]; then
+            if ! [[ "$REQUESTED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::cli-version must be an exact version such as 2.150.6 (got '${REQUESTED}')." >&2
+              exit 1
+            fi
+            if ! npm view "@salesforce/cli@${REQUESTED}" version >/dev/null 2>&1; then
+              echo "::error::@salesforce/cli ${REQUESTED} is not published on npm." >&2
+              exit 1
+            fi
+            latest_cli="$REQUESTED"
+            echo "Probing the requested version ${REQUESTED} instead of latest; no bump will be triggered."
+          else
+            latest_cli="$(npm view @salesforce/cli version)"
+          fi
 
           read_default() {
             python3 - "$1" <<'PY'
@@ -76,7 +102,8 @@ jobs:
             echo "pinned_cli=${pinned_cli}"
             echo "node=${node}"
             echo "sgd=${sgd}"
-            if [ "${latest_cli}" != "${pinned_cli}" ]; then
+            # Only a probe of npm's latest can lead to a bump.
+            if [ -z "${REQUESTED:-}" ] && [ "${latest_cli}" != "${pinned_cli}" ]; then
               echo "changed=true"
             else
               echo "changed=false"
@@ -142,7 +169,12 @@ jobs:
       group: cairnci-public-writes
       cancel-in-progress: false
     steps:
+      # Always main, so a run dispatched from another branch commits only the
+      # compatibility record, and each run starts from the record the previous
+      # one pushed.
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
       # Inconclusive: the known-good pinned CLI failed too, so a failure of the
       # latest CLI can't be blamed on it. Record and publish nothing (the public
