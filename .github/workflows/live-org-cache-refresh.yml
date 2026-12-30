@@ -1,0 +1,87 @@
+# STATE-CHANGING live-org activation round trip for the OmniStudio Standard
+# Runtime cache-refresh extension: deploys a throwaway OmniScript inactive to
+# the CI org, runs the built action so headless Chrome activates it, checks
+# the result by SOQL, then deactivates and deletes it again
+# (tests/live-org-activation.test.mjs).
+#
+# It changes org state, so it never runs on its own: add the label
+# `live-org-test` to a PR, or dispatch it by hand. It uses environment `main`,
+# whose SFDX_AUTH_URL must point at an org designated for CI testing.
+#
+# Runs once per playwright-version mode, one after the other (both modes use
+# the same probe component).
+name: Live-org activation (cache refresh)
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-org-cache-refresh
+  cancel-in-progress: false
+
+jobs:
+  round-trip:
+    name: "activation round trip — playwright ${{ matrix.playwright }}"
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'live-org-test'
+    runs-on: ubuntu-latest
+    environment: main
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        playwright: [stable, bundled]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install the pinned sf CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 - <<'PY'
+          in_block = False
+          for line in open('.github/workflows/sf-validate.yml'):
+              s = line.lstrip()
+              if s.startswith('sf-cli-version:'):
+                  in_block = True
+              elif in_block and s.startswith('default:'):
+                  print(s.split('"')[1])
+                  break
+          PY
+          )"
+          npm install --global "@salesforce/cli@${version}"
+          sf --version
+
+      - name: Log in to the CI org
+        shell: bash
+        env:
+          SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          f="$(mktemp)"
+          printf '%s' "$SFDX_AUTH_URL" > "$f"
+          sf org login sfdx-url --sfdx-url-file "$f" --alias cairnci-ci --json > /dev/null
+          rm -f "$f"
+          echo "Logged in."
+
+      - name: Run the live-org activation round trip
+        shell: bash
+        env:
+          OMNI_CACHE_REFRESH_LIVE_ACTIVATION_ORG: cairnci-ci
+          OMNI_CACHE_REFRESH_PLAYWRIGHT_VERSION: ${{ matrix.playwright }}
+        run: node --test .github/actions/omnistudio-standard-runtime-cache-refresh/tests/live-org-activation.test.mjs
+
+      - name: Log out of the CI org
+        if: always()
+        shell: bash
+        run: sf org logout --target-org cairnci-ci --no-prompt > /dev/null 2>&1 || true

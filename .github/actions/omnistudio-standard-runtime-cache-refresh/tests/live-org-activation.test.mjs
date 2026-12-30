@@ -145,7 +145,9 @@ function runBundleAgainstProbe() {
   const summaryFile = path.join(ws, "summary.md");
   const res = spawnSync(
     process.execPath,
-    [BUNDLE, "--workspace", ws, "--target-org", ORG, "--activation-timeout-seconds", "180"],
+    [BUNDLE, "--workspace", ws, "--target-org", ORG, "--activation-timeout-seconds", "180",
+      // Which playwright-core to run (stable, bundled or a version); unset = the action's default.
+      ...(process.env.OMNI_CACHE_REFRESH_PLAYWRIGHT_VERSION ? ["--playwright-version", process.env.OMNI_CACHE_REFRESH_PLAYWRIGHT_VERSION] : [])],
     { encoding: "utf8", env: { ...process.env, GITHUB_STEP_SUMMARY: summaryFile }, timeout: 8 * 60 * 1000 },
   );
   const summary = fs.existsSync(summaryFile) ? fs.readFileSync(summaryFile, "utf8") : "";
