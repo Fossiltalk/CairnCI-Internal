@@ -85,11 +85,12 @@ for (const wf of WORKFLOWS) {
     assert.match(yaml, /cache-toolchain:\n(?: +\S[^\n]*\n)*? +type: boolean\n +default: true/);
   });
 
-  test(`${wf}: the job logs out of the org as its last step, always`, () => {
+  test(`${wf}: the job logs out of its own org login as its last step`, () => {
     const yaml = readWorkflow(wf);
     const names = [...yaml.matchAll(/^      - name: (.*)$/gm)].map((m) => m[1]);
     assert.equal(names.at(-1), "Log out of target org");
-    assert.match(stepLines("Log out of target org", wf).join("\n"), /if: always\(\)/);
+    assert.match(stepLines("Log out of target org", wf).join("\n"), /if: always\(\) && env\.CAIRNCI_LOGGED_IN == 'true'/);
+    assert.match(stepRun("Authenticate to target org", wf), /CAIRNCI_LOGGED_IN=true" >> "\$GITHUB_ENV"/);
   });
 }
 
@@ -111,12 +112,12 @@ function lookup(listBehaviour) {
   stub(bin, "gh", `
 case "$*" in
   *"/actions/artifacts?"*) ${listBehaviour} ;;
-  *"--jq .id"*) echo 123 ;;
+
   *) exit 1 ;;
 esac`);
   return runBash(stepRun("Find a reusable validation job-id"), {
     cwd: ws, binDir: bin,
-    env: { GITHUB_REPOSITORY: "o/r", DELTA_FROM: "HEAD", DELTA: "true", ALLOW_DESTRUCTIVE: "false" },
+    env: { GITHUB_REPOSITORY: "o/r", REPO_ID: "123", DELTA_FROM: "HEAD", DELTA: "true", ALLOW_DESTRUCTIVE: "false" },
   });
 }
 
