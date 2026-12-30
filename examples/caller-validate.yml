@@ -23,7 +23,7 @@ jobs:
     with:
       # All inputs are optional; defaults shown for reference.
       source-dir: force-app
-      test-level: RunLocalTests # NoTestRun | RunSpecifiedTests | RunLocalTests | RunAllTestsInOrg
+      test-level: RunLocalTests # NoTestRun | RunSpecifiedTests | RunRelevantTests | RunLocalTests | RunAllTestsInOrg
       # The toolchain is already pinned: node-version, sf-cli-version and
       # sgd-version default to the versions this CairnCI release was tested with
       # (see the `default:` values in sf-validate.yml). Override only if needed:

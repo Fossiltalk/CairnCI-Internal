@@ -18,6 +18,13 @@ workflows by major tag (e.g. `@v1`); see
 
 ### Added
 
+- **`noTestsRun` config key / `no-tests-run` input on `sf-validate.yml`**
+  (`warn` or `fail`, default `warn`): what the coverage gate does when the
+  validation should have run Apex tests but ran none. Ignored when the test
+  level is `NoTestRun`, and with `RunSpecifiedTests` or `RunRelevantTests`
+  when the change holds no Apex classes or triggers.
+- **`RunRelevantTests` (Beta) test level** is now documented and handled by the
+  coverage gate. Salesforce picks the tests from what the change deploys.
 - **`org-mode: scratch` on `sf-validate.yml`** (inputs `org-mode`,
   `scratch-def-file`; optional secret `DEVHUB_SFDX_AUTH_URL`). Validates
   against a 1-day scratch org created from your Dev Hub, deleted when the job
@@ -46,6 +53,22 @@ workflows by major tag (e.g. `@v1`); see
   deploy call already needed an explicit block for `contents: write`, so add
   `actions: read` there. `examples/caller-deploy.yml` and
   `docs/consumer-setup.md` §5 show the block.
+- **Delta deploys start at the last successful deploy, not the previous
+  push.** A deploy used to diff from `github.event.before`, so the changes of a
+  failed or cancelled deploy were left out of every later delta and the org
+  drifted from the branch. `sf-deploy.yml` now records each fully successful
+  deploy in the lightweight tag `cairnci/deployed/<branch>` (branch name with
+  `%` and `/` escaped), moved forward only, and the next deploy diffs from it.
+  PR validation diffs from the base branch's tag too, so quick deploys still
+  match. New input `delta-base` / config key `deltaBase` (`last-deploy`,
+  the default, or `push` for the old behavior). See `docs/consumer-setup.md`
+  §5d.
+
+  **Upgrade note:** the first deploy of each branch after upgrading finds no
+  tag and deploys the whole `source-dir` once (seed the tag to avoid it). The
+  tag push uses the deploy's existing `contents: write`; a tag ruleset covering
+  `cairnci/deployed/*` blocks it, which only warns, and the next deploy is full
+  again.
 - **Config file: `delta` is accepted as an alias for `allowDeltaDeploys`.**
   `examples/config.json` shipped `"delta"`, which the resolver never read, so
   `{"delta": false}` silently kept delta mode. If both keys are set,
@@ -72,6 +95,20 @@ workflows by major tag (e.g. `@v1`); see
 
 ### Fixed
 
+- **A validation that ran no tests reported 100% coverage and passed**
+  (CairnCI-Public #7). It now reports coverage as `none` (log: `n/a`), and the
+  coverage gate warns, or fails with `noTestsRun: fail`, and says so in the run
+  summary. How the gate treats a change depends on the test level:
+  `RunLocalTests` and `RunAllTestsInOrg` always check coverage, since the org's
+  tests run whatever the change holds; `RunSpecifiedTests` and
+  `RunRelevantTests` skip the gate quietly when the change has no Apex classes
+  or triggers (a custom field, say); `NoTestRun` never checks.
+- **A validate run with nothing to validate looked like a pass**
+  (CairnCI-Public #4). It now adds a notice on the run page and a line in the
+  run summary.
+- **The setup guide linked to callers that aren't published**
+  (CairnCI-Public #2). Path B now points at `examples/caller-validate.yml` and
+  `examples/caller-deploy.yml`.
 - **A placeholder `SFDX_AUTH_URL` failed late, at login.** Pre-flight now fails
   with a clear message when the secret does not start with `force://`, such as
   the `[REDACTED]` text current CLIs print from `sf org display --verbose`. The
@@ -79,9 +116,6 @@ workflows by major tag (e.g. `@v1`); see
 - **Quick deploy hid why it could not list artifacts.** A failed artifact
   listing now emits a `::notice::`; on HTTP 403 it names the missing
   `actions: read` permission (the private-repo limitation below).
-- **Docs: delta deploys skip failed or cancelled deploys.** §5d now warns that
-  a deploy diffs from the previous push, and gives `delta: false` as the
-  workaround until the deploy tracks its last successful SHA.
 - **Docs: config keys, defaults and repository names.** §6 lists every config
   key with its input, default and the workflow that reads it; the §7 defaults
   for `node-version`, `sf-cli-version` and `sgd-version` match the workflows

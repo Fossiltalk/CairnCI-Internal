@@ -147,10 +147,10 @@ reviewed and pinned (no external action references at run time).
    [CairnCI-Extensions](https://github.com/Fossiltalk/CairnCI-Extensions).
 
 2. **Add caller workflows that reference the copies locally** (note `./` instead
-   of `Fossiltalk/CairnCI-Public/...@v1`). The repo's own dogfood callers are ready
-   templates — copy them:
-   - [`.github/workflows/ci-validate.yml`](../.github/workflows/ci-validate.yml)
-   - [`.github/workflows/ci-deploy.yml`](../.github/workflows/ci-deploy.yml)
+   of `Fossiltalk/CairnCI-Public/...@v1`). The example callers are ready
+   templates: copy them and change each `uses:` line to the local `./` path:
+   - [`examples/caller-validate.yml`](../examples/caller-validate.yml)
+   - [`examples/caller-deploy.yml`](../examples/caller-deploy.yml)
 
    ```yaml
    # .github/workflows/sf-validate.yml (your caller)
@@ -335,14 +335,54 @@ only detects deleted metadata.
 
 See the `rule-deploy` section (§5b) for a related constraint; that feature also requires delta mode.
 
-> **Delta deploys assume every push deploys successfully.** A deploy diffs
-> from the branch's previous push (`github.event.before`), not from the last
-> commit that actually reached the org. If a deploy fails, or a queued deploy is
-> cancelled by GitHub's concurrency handling, its changes are left out of every
-> later delta, and the org quietly drifts from the branch. Until the deploy
-> tracks its last successful SHA, set `delta: false` on the **deploy** caller
-> if you cannot guarantee that (or re-run a full deploy after any failure).
-> Validation is not affected: it diffs a PR against its own base.
+#### Where a delta starts (`deltaBase`)
+
+By default (`deltaBase: last-deploy`) a deploy diffs from **the last commit that
+this workflow deployed successfully** to the branch's org, not from the
+previous push. So if deploy N fails, or GitHub's concurrency handling cancels
+it, push N+1 deploys N's changes as well, and the org does not drift from the
+branch.
+
+- **How it is recorded.** After a deploy succeeds (a quick deploy, a normal
+  deploy, or every phase of a split `rule-deploy` / OmniStudio deploy), the
+  workflow force-moves the lightweight tag `cairnci/deployed/<branch>` to the
+  deployed commit. The branch name is encoded so it is a safe ref name: `%`
+  becomes `%25`, then `/` becomes `%2F` (`release/1.2` →
+  `cairnci/deployed/release%2F1.2`). A failed, partial or cancelled deploy never
+  moves it. The tag only ever moves forward: the push is a compare-and-swap
+  (`--force-with-lease`), and it is skipped with a notice if the tag is not an
+  ancestor of the deployed commit (for example a newer run already moved it).
+  A run that deployed nothing because nothing changed still records.
+- **No usable tag: one full deploy.** If the tag does not exist yet (the first
+  run after upgrading), or it is no longer an ancestor of the pushed commit (a
+  force-push rewrote history), the run deploys the **whole `source-dir`** with
+  a `::notice::`, then records the tag. To skip that one-off full deploy, seed
+  the tag yourself at the commit you know the org matches:
+  `git push origin <sha>:refs/tags/cairnci/deployed/<encoded-branch>`.
+  A full run still detects deletions only within the push
+  (`github.event.before..HEAD`), as before.
+- **Validation uses the same base.** A PR validation diffs from the target
+  branch's tag when it exists and is an ancestor of the PR head; otherwise it
+  diffs from the merge base. That keeps the validated delta equal to the
+  delta the deploy will run, so the quick deploy can match. If another deploy
+  moves the tag between the validation and the deploy, the deltas differ, and
+  the deploy runs normally instead of quick-deploying: slower, never wrong.
+- **Rollback** (`rollback-strategy`, §5a) still reverts only this push
+  (`github.event.before..HEAD`). Commits from earlier, failed deploys stay on
+  the branch; since the tag did not move for them, the next deploy retries
+  them.
+- **Permissions and rulesets.** Pushing the tag uses the job's `GITHUB_TOKEN`
+  with the `contents: write` the deploy already needs (it does not trigger
+  other workflows). A tag ruleset that blocks creating or updating
+  `cairnci/deployed/*` makes the push fail: the deploy still passes, with a
+  `::warning::`, and the next run falls back to a full deploy. Exempt that
+  pattern, or allow GitHub Actions to bypass the ruleset.
+- **Opting out.** Set `delta-base: push` (or `deltaBase: "push"` in the config
+  file) to keep the v1.4.0-and-earlier behavior: the delta starts at the previous push
+  and no tag is written. A run that is not for a branch (a tag or
+  `workflow_dispatch` on a tag) also uses the previous push. In that mode,
+  failed or cancelled deploys drop out of later deltas, so re-run a full
+  deploy after one.
 
 > sfdx-git-delta is an unsigned Salesforce CLI plugin. Rather than auto-answering
 > the install prompt, the pipeline adds it to the CLI's
@@ -420,12 +460,14 @@ One file serves both workflows; each reads the keys that apply to it:
 |---|---|---|---|
 | `sourceDir` | `source-dir` | `force-app` | validate, deploy |
 | `allowDeltaDeploys` | `delta` | `true` | validate, deploy |
+| `deltaBase` | `delta-base` | `last-deploy` | validate, deploy |
 | `allowDestructiveChanges` | `allow-destructive-changes` | `false` | validate, deploy |
 | `testLevel` | `test-level` | `RunLocalTests` | validate, deploy |
 | `tests` | `tests` | `""` | validate, deploy |
 | `wait` | `wait` | `60` | validate, deploy |
 | `ruleDeploy` | `rule-deploy` | `false` | validate, deploy |
 | `minCoverage` | `min-coverage` | `75` | validate |
+| `noTestsRun` | `no-tests-run` | `warn` | validate |
 | `rollbackStrategy` | `rollback-strategy` | `none` | deploy |
 | `omnistudioStandardRuntimeFirst` | `omnistudio-standard-runtime-first` | `false` | deploy |
 
@@ -444,7 +486,8 @@ e.g. the field gate's `.cairnci/field-policy.json` (see
 |------------------|------------------|-------|
 | `source-dir`     | `force-app`      | Your SFDX source directory. |
 | `delta`          | `true`           | `true` = only changed metadata (sfdx-git-delta); `false` = whole `source-dir`. See §5d. |
-| `test-level`     | `RunLocalTests`  | `NoTestRun` / `RunSpecifiedTests` / `RunLocalTests` / `RunAllTestsInOrg`. |
+| `delta-base`     | `last-deploy`    | Where a delta starts. `last-deploy` = the last successful deploy, tracked in the tag `cairnci/deployed/<branch>`; `push` = the previous push (v1.4.0 and earlier). Config key `deltaBase`. See §5d. |
+| `test-level`     | `RunLocalTests`  | `NoTestRun` / `RunSpecifiedTests` / `RunRelevantTests` (Beta) / `RunLocalTests` / `RunAllTestsInOrg`. See "Coverage and test levels" below. |
 | `tests`          | `""`             | Space/comma separated classes when `RunSpecifiedTests`. |
 | `node-version`   | `22`             | @salesforce/cli 2.142+ needs Node >= 22.10; sfdx-git-delta needs >= 20. |
 | `sf-cli-version` | `2.142.7`        | Pinned for a reproducible toolchain; moved by the toolchain bump workflow after the compatibility probe passes. npm dist-tag or exact version. |
@@ -456,12 +499,28 @@ e.g. the field gate's `.cairnci/field-policy.json` (see
 | `org-mode`       | `auth-url` (validate only) | `auth-url` = the `SFDX_AUTH_URL` org; `scratch` = a 1-day scratch org from the `DEVHUB_SFDX_AUTH_URL` Dev Hub, deleted after the run. Full-branch only, never quick-deployed. See §5c. |
 | `scratch-def-file` | `config/project-scratch-def.json` (validate only) | Scratch definition file used when `org-mode: scratch`. |
 | `min-coverage`   | `75` (validate only) | Minimum org-wide Apex coverage % required to pass. |
+| `no-tests-run`   | `warn` (validate only) | `warn` / `fail`: what to do when the validation should have run Apex tests but ran none. See "Coverage and test levels" below. |
 | `rule-deploy`    | `false`          | `true` = 3-step path for MatchingRule/DuplicateRule (deactivate → update → activate). Delta mode only. See §5b. |
 | `omnistudio-standard-runtime-first` | `false` (deploy only) | `true` = OmniStudio Standard Runtime content deploys in its own step ahead of the rest. Delta mode only. See §5e. |
 | `allow-destructive-changes` | `false` | `true` = include deleted metadata (destructive changes). Config key `allowDestructiveChanges`. |
 | `config-file`    | `.cairnci/config.json` | Path to the optional JSON config file. |
 | `extensions-config-file` | `.cairnci/extensions.json` | Source-tracked extension hooks. See [extensions](extensions.md). |
 | `cache-toolchain` | `true`          | Cache the installed CLI and sfdx-git-delta in the Actions cache (keyed by OS, architecture and versions). Org auth is never cached. Set `false` on persistent self-hosted runners. See §8. |
+
+### Coverage and test levels
+
+The validate workflow's coverage gate follows the test level, so a change
+with no Apex is never blocked for lacking coverage.
+
+| Test level | What the gate does |
+|---|---|
+| `NoTestRun` | Nothing to check. |
+| `RunLocalTests`, `RunAllTestsInOrg` | The org's tests run whatever the change holds, so coverage is always checked against `min-coverage`, a custom-field-only change included. If no tests ran at all (an org with no local tests), the gate warns, or fails with `no-tests-run: fail`. |
+| `RunSpecifiedTests`, `RunRelevantTests` (Beta) | Tests are scoped to the change. A change with no Apex classes or triggers passes quietly. A change with Apex is checked against `min-coverage`; if no tests ran, the gate warns, or fails with `no-tests-run: fail`. |
+
+Salesforce returns coverage with the validation result whenever tests run, so
+nothing extra needs turning on. In full-branch mode (`delta: false`) "the
+change" is the whole `source-dir`.
 
 ## 8. Runners
 
