@@ -39,6 +39,11 @@ on:
         required: false
         type: string
         default: "6.31.0"
+      cache-toolchain:
+        description: "Cache the installed Salesforce CLI and sfdx-git-delta (~/.npm-global, ~/.local/share/sf) in the repository's Actions cache, keyed by OS, architecture and toolchain versions. Org auth (~/.sf, ~/.sfdx) is never cached. Set false on persistent self-hosted runners, where the toolchain is already installed and the cache only costs upload time and cache quota. Default: true."
+        required: false
+        type: boolean
+        default: true
       config-file:
         description: "Path to an optional JSON config file in the consumer repo."
         required: false
@@ -136,6 +141,17 @@ jobs:
             echo "::error::SFDX_AUTH_URL secret is empty or not set. If your repo is owned by a different account or organization than CairnCI-Public, \`secrets: inherit\` passes nothing: map SFDX_AUTH_URL explicitly under the caller job's \`secrets:\` key instead (see docs/consumer-setup.md)." >&2
             exit 1
           fi
+          # A real auth URL starts with force://. Anything else (for example the
+          # "[REDACTED] Use 'sf org auth show-sfdx-auth-url' to view" placeholder
+          # that `sf org display --verbose` prints since CLI 2.136.8) would only
+          # fail later, at login, with a less useful message. Never echo the value.
+          case "$SFDX_AUTH_URL" in
+            force://*) ;;
+            *)
+              echo "::error::SFDX_AUTH_URL is set but is not an SFDX auth URL (it must start with force://). \`sf org display --verbose\` no longer shows the URL; get it with \`sf org auth show-sfdx-auth-url --target-org <alias> --json | jq -r .result.sfdxAuthUrl | gh secret set SFDX_AUTH_URL\` (add \`--env <name>\` for an Environment secret). See docs/consumer-setup.md section 2." >&2
+              exit 1
+              ;;
+          esac
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -204,14 +220,19 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_ENV, out);
           EOF
 
+      # Never cache ~/.sf or ~/.sfdx: actions/cache saves in a post-job step,
+      # after the org login below, so either would upload live org auth to the
+      # repository's Actions cache. Only the installed CLI and its plugins are
+      # cached. Self-hosted runners that keep the toolchain installed can turn
+      # this off with `cache-toolchain: false`.
       - name: Cache Salesforce toolchain
+        if: inputs.cache-toolchain
         uses: actions/cache@v6
         with:
           path: |
             ~/.npm-global
             ~/.local/share/sf
-            ~/.sf
-          key: sf-toolchain-${{ runner.os }}-node${{ inputs.node-version }}-cli${{ inputs.sf-cli-version }}-sgd${{ inputs.sgd-version }}
+          key: sf-toolchain-${{ runner.os }}-${{ runner.arch }}-node${{ inputs.node-version }}-cli${{ inputs.sf-cli-version }}-sgd${{ inputs.sgd-version }}
 
       - name: Install Salesforce CLI + sfdx-git-delta
         shell: bash
@@ -557,13 +578,26 @@ jobs:
           fi
           # Only artifacts uploaded by runs of THIS repository's own branches: never
           # from fork PRs, whose workflows the fork author controls. Newest first.
-          ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
-            --jq ".artifacts[] | select((.name|startswith(\"sf-validation-\")) and (.expired==false) and (.workflow_run.repository_id==${repoId}) and (.workflow_run.head_repository_id==${repoId})) | \"\(.created_at) \(.id)\"" 2>/dev/null \
-            | sort -r | awk '{print $2}' || true)"
           # Never unpack an artifact into the checkout: read only validation.json,
           # from a scratch directory outside the workspace.
           scratch="$(mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
+          # A failed listing falls back to a full deploy, but says why: on a
+          # private repo the job token needs `actions: read` to list artifacts,
+          # and this job does not request it (see the known limitation in the
+          # changelog), so the API answers 403.
+          if ! gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select((.name|startswith(\"sf-validation-\")) and (.expired==false) and (.workflow_run.repository_id==${repoId}) and (.workflow_run.head_repository_id==${repoId})) | \"\(.created_at) \(.id)\"" \
+            > "$scratch/list" 2> "$scratch/list.err"; then
+            if grep -Eqi 'HTTP 403|Resource not accessible by integration' "$scratch/list.err"; then
+              echo "::notice::Quick deploy skipped: the job token may not list this repository's artifacts (HTTP 403). Private repositories need 'actions: read', which this workflow does not request yet. Running a full deploy."
+            else
+              echo "::notice::Quick deploy skipped: listing artifacts failed ($(head -c 300 "$scratch/list.err" | tr '\n' ' ')). Running a full deploy."
+            fi
+            echo "job-id=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ids="$(sort -r "$scratch/list" | awk '{print $2}')"
           for id in $ids; do
             gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "$scratch/a.zip" 2>/dev/null || continue
             unzip -p "$scratch/a.zip" validation.json > "$scratch/v.json" 2>/dev/null || continue
@@ -813,3 +847,19 @@ jobs:
               echo "Unknown rollback-strategy '${STRATEGY}' — skipping rollback."
               ;;
           esac
+
+      # Last step, after every extension phase that may still use the org: on a
+      # persistent self-hosted runner the login above would otherwise leave
+      # live org auth in the runner user's ~/.sf and ~/.sfdx after the job.
+      # Harmless on GitHub-hosted runners, whose machine is discarded.
+      - name: Log out of target org
+        if: always()
+        shell: bash
+        run: |
+          if command -v sf >/dev/null 2>&1; then
+            if sf org logout --target-org target-org --no-prompt >/dev/null 2>&1; then
+              echo "Logged out of target-org."
+            else
+              echo "No target-org login to remove."
+            fi
+          fi

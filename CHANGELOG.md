@@ -5,6 +5,35 @@ All notable changes to CairnCI are documented here. This project adheres to
 workflows by major tag (e.g. `@v1`); see
 [docs/consumer-setup.md](docs/consumer-setup.md).
 
+## [Unreleased]
+
+### Security
+
+- **The toolchain cache could store org auth.** Both workflows cached `~/.sf`,
+  and `actions/cache` saves after the org login, so live auth could land in the
+  repository's Actions cache. Only `~/.npm-global` and `~/.local/share/sf` are
+  cached now, and the cache key includes `runner.arch`.
+- **Org auth outlived the job on self-hosted runners.** Both workflows now log
+  out of the target org in a final `if: always()` step.
+
+### Added
+
+- `cache-toolchain` input (boolean, default `true`) on both workflows, to turn
+  the toolchain cache off on persistent self-hosted runners.
+
+### Fixed
+
+- **A placeholder `SFDX_AUTH_URL` failed late, at login.** Pre-flight now fails
+  with a clear message when the secret does not start with `force://`, such as
+  the `[REDACTED]` text current CLIs print from `sf org display --verbose`. The
+  docs now get the URL with `sf org auth show-sfdx-auth-url` (CLI 2.136.8+).
+- **Quick deploy hid why it could not list artifacts.** A failed artifact
+  listing now emits a `::notice::`; on HTTP 403 it names the missing
+  `actions: read` permission (the private-repo limitation below).
+- **Docs: delta deploys skip failed or cancelled deploys.** §5d now warns that
+  a deploy diffs from the previous push, and gives `delta: false` as the
+  workaround until the deploy tracks its last successful SHA.
+
 ## [v1.4.0] - 2026-12-08
 
 ### Security
