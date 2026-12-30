@@ -43,10 +43,10 @@
       "status": "failing"
     },
     "2.149.9": {
-      "date": "2026-08-31",
+      "date": "2026-12-30",
       "node": "22",
-      "reason": "Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/33383649668",
-      "status": "failing"
+      "sgd": "6.31.0",
+      "status": "validated"
     },
     "2.150.6": {
       "date": "2026-12-30",
