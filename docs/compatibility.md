@@ -11,22 +11,23 @@ using the listed Node.js version. Pin to a `✅ validated` version.
 
 | `@salesforce/cli` | Node | `sfdx-git-delta` | Status | Validated on |
 |---|---|---|---|---|
-| `2.160.6` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/47847807855</sub> | 2026-12-07 |
-| `2.159.7` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/46446198406</sub> | 2026-11-30 |
-| `2.158.7` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/43867636431</sub> | 2026-11-16 |
-| `2.157.8` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/42619115038</sub> | 2026-11-09 |
-| `2.156.8` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/41442550586</sub> | 2026-11-02 |
-| `2.155.7` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/40303534471</sub> | 2026-10-26 |
-| `2.154.4` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/39232412536</sub> | 2026-10-19 |
-| `2.153.5` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/38244945870</sub> | 2026-10-12 |
-| `2.152.14` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/37302151931</sub> | 2026-10-05 |
-| `2.151.7` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/36411485430</sub> | 2026-09-28 |
-| `2.150.6` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/35585281737</sub> | 2026-09-21 |
-| `2.149.9` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/33383649668</sub> | 2026-08-31 |
-| `2.148.3` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/32691525090</sub> | 2026-08-24 |
-| `2.147.7` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/31995772901</sub> | 2026-08-17 |
-| `2.146.3` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/31359203702</sub> | 2026-08-10 |
-| `2.145.6` | 22 | — | ❌ failing <br><sub>Integration probe failed (delta=failure, full=failure). See https://github.com/Fossiltalk/CairnCI-Internal/actions/runs/30794114698</sub> | 2026-08-03 |
+| `2.162.7` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.160.6` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.159.7` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.158.7` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.157.8` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.156.8` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.155.7` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.154.4` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.153.5` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.152.14` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.151.7` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.150.6` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.149.9` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.148.3` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.147.7` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.146.3` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
+| `2.145.6` | 22 | 6.31.0 | ✅ validated | 2026-12-30 |
 | `2.144.6` | 22 | 6.31.0 | ✅ validated | 2026-07-27 |
 | `2.143.6` | 22 | 6.31.0 | ✅ validated | 2026-07-20 |
 | `2.142.7` | 22 | 6.31.0 | ✅ validated | 2026-07-14 |
