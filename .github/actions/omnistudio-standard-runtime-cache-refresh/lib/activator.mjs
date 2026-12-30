@@ -3,9 +3,9 @@
 // and watches their DOM completion signals, which surface compile errors the
 // Setup UI never shows (design doc §5, §8c).
 //
-// puppeteer-core is imported lazily inside launchBrowser() so unit tests can
-// import this module and inject a fake `launch` without node_modules present.
-// puppeteer-core ships no browser: we use the runner's preinstalled Chrome.
+// The browser itself (finding Chrome, launching it with playwright-core,
+// logging in with frontdoor.jsp, waiting on page state) lives in the shared
+// ./browser.mjs. `launch` and `findExecutable` stay injectable for tests.
 //
 // DOM signals (confirmed from the live pages' markup):
 //   OmniLwcCompile        -> <p id="compiler-message"> text becomes "DONE",
@@ -13,44 +13,25 @@
 //   FlexCardCompilePage   -> a div.compileMessage containing "DONE SUCCESSFULLY"
 //                            is injected into #lightning on success
 
-import fs from "node:fs";
+import {
+  closeQuietly,
+  findBrowserExecutable,
+  launchBrowser,
+  openSalesforcePage,
+  orgUrl,
+  pageText,
+  waitForPageSignal,
+} from "./browser.mjs";
+import { compileUrlFor, redactSecrets } from "./cache-refresh.mjs";
+import { importPlaywright, resolvePlaywright } from "./playwright.mjs";
 
-import { compileUrlFor, frontdoorUrl, redactSecrets } from "./cache-refresh.mjs";
+export { findBrowserExecutable };
 
-const CHROME_CANDIDATES = [
-  "/usr/bin/google-chrome",
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/chromium-browser",
-  "/usr/bin/chromium",
-  "/opt/google/chrome/chrome",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-];
-
-/** Resolve a Chrome/Chromium binary: setting > env vars > known paths. */
-export function findBrowserExecutable(settings, env = process.env, exists = fs.existsSync) {
-  const candidates = [
-    settings.browserExecutable,
-    env.PUPPETEER_EXECUTABLE_PATH,
-    env.CHROME_PATH,
-    env.CHROME_BIN,
-    ...CHROME_CANDIDATES,
-  ].filter(Boolean);
-  for (const c of candidates) {
-    if (exists(c)) return c;
-  }
-  return null;
-}
-
-async function launchBrowser(executablePath) {
-  const { default: puppeteer } = await import("puppeteer-core");
-  return puppeteer.launch({
-    executablePath,
-    headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
-  });
+/** Pick the playwright-core copy for this run, then launch Chrome with it. */
+async function launchWithResolvedPlaywright(executablePath, settings, logger) {
+  const pw = resolvePlaywright({ requested: settings.playwrightVersion, logger });
+  logger.log(`Using playwright-core ${pw.version} (${pw.source === "bundled" ? "shipped with the action" : "installed for this run"}).`);
+  return launchBrowser(executablePath, { load: () => importPlaywright(pw.dir) });
 }
 
 const SIGNALS = {
@@ -73,27 +54,15 @@ const SIGNALS = {
   })()`,
 };
 
-async function pageText(page) {
-  try {
-    return await page.evaluate("document.body ? document.body.innerText : ''");
-  } catch {
-    return "(page text unavailable)";
-  }
-}
-
 async function driveOne(page, entry, settings, session, logger) {
-  const url = session.instanceUrl.replace(/\/+$/, "") + compileUrlFor(entry, settings);
+  const url = orgUrl(session, compileUrlFor(entry, settings));
   const timeoutMs = settings.activationTimeoutSeconds * 1000;
   const attempts = settings.activationRetries + 1;
   let lastDetail = "";
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-      const handle = await page.waitForFunction(SIGNALS[entry.family], {
-        timeout: timeoutMs,
-        polling: 500,
-      });
-      const verdict = await handle.jsonValue();
+      const verdict = await waitForPageSignal(page, SIGNALS[entry.family], { timeoutMs, pollMs: 500 });
       if (verdict === "ok") return { ok: true };
       // Terminal error state: capture the page's full text — this is the
       // error detail the Setup UI hides, and the whole point of the browser.
@@ -124,7 +93,7 @@ export async function activateAll({
   session,
   recheck,
   logger = console,
-  launch = launchBrowser,
+  launch = (exe) => launchWithResolvedPlaywright(exe, settings, logger),
   findExecutable = findBrowserExecutable,
 }) {
   const outcomes = [];
@@ -146,13 +115,10 @@ export async function activateAll({
   let browser;
   try {
     browser = await launch(executablePath);
-    const page = await browser.newPage();
     // frontdoor.jsp logs the browser session in with the deploy job's access
     // token; land on the first compile URL directly.
-    const first = compileUrlFor(entries[0], settings);
-    await page.goto(frontdoorUrl(session.instanceUrl, session.accessToken, first), {
-      waitUntil: "domcontentloaded",
-      timeout: settings.activationTimeoutSeconds * 1000,
+    const page = await openSalesforcePage(browser, session, compileUrlFor(entries[0], settings), {
+      timeoutMs: settings.activationTimeoutSeconds * 1000,
     });
 
     const driven = [];
@@ -193,13 +159,7 @@ export async function activateAll({
       }
     }
   } finally {
-    if (browser) {
-      try {
-        await browser.close();
-      } catch {
-        /* teardown best-effort */
-      }
-    }
+    await closeQuietly(browser);
   }
   return outcomes;
 }

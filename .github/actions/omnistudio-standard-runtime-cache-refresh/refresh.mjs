@@ -46,6 +46,7 @@ export function parseArgs(argv) {
     "--activation-retries": "activationRetries",
     "--activation-mode": "activationMode",
     "--browser-executable": "browserExecutable",
+    "--playwright-version": "playwrightVersion",
   };
   for (let i = 0; i < argv.length; i++) {
     const key = map[argv[i]];

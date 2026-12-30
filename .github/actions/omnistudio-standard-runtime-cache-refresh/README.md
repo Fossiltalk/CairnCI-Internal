@@ -22,7 +22,8 @@ stay stale for end users. After an OmniStudio-first deploy this action:
    components are skipped: re-running against an in-sync org is a fast no-op.
 3. **Reactivates only what needs it** by driving the org's own
    compile/activation Visualforce pages with a headless browser
-   (puppeteer-core + the runner's preinstalled Chrome), authenticated by
+   (playwright-core + the runner's preinstalled Chrome; see
+   [Playwright version](#playwright-version)), authenticated by
    reusing the deploy job's existing `sf` session via `frontdoor.jsp` — this
    action has **no credential inputs and stores nothing**. The pages surface
    compile errors the Setup UI hides; on failure the full page text is
@@ -90,6 +91,7 @@ their config file is the single source.)
 | `activation-retries` | `activationRetries` | `1` | retries after the first failed attempt |
 | `activation-mode` | `activationMode` | `out-of-sync-only` | `always` re-activates every deployed component (for flag-active-but-stale-cache drift SOQL cannot see) |
 | `browser-executable` | `browserExecutable` | *(probe)* | falls back to `PUPPETEER_EXECUTABLE_PATH` / `CHROME_PATH` / `CHROME_BIN` / known runner paths |
+| `playwright-version` | `playwrightVersion` | `stable` | `stable`, `bundled`, or a version such as `1.66.1`; see [Playwright version](#playwright-version) |
 
 ## Usage
 
@@ -127,20 +129,49 @@ refreshes; it never deploys anything itself.
 ## Packaging (deviation from the dependency-free convention)
 
 Sibling extensions are dependency-free Node. This one cannot be: driving the
-activation pages requires a real headless browser. It therefore carries
-`puppeteer-core` as a real `package.json` dependency, **bundled at development
-time with `@vercel/ncc` into the checked-in `dist/`** — consumers still get
-the standard zero-install experience (`action.yml` runs `node dist/index.mjs`;
-no `npm install` at run time, and puppeteer-core downloads no browser: the
-runner's preinstalled Chrome is used). After editing source, run `npm run
-build` and commit `dist/`; CI fails if `dist/` is stale.
+activation pages requires a real headless browser, driven by
+`playwright-core`. The extension's own code is bundled with `@vercel/ncc`
+into the checked-in `dist/`. `playwright-core` can't be bundled (it reads its
+own package files from disk), so a copy of it is checked in beside the
+bundle at `vendor/playwright-core/`, pinned by `package-lock.json`. Neither
+needs an `npm install` from consumers, and playwright-core downloads no
+browser: the runner's preinstalled Chrome is used. After editing source or
+the lockfile, run `npm run build` (which rebuilds `dist/` and refreshes
+`vendor/`) and commit both; CI fails if either is stale.
+
+## Playwright version
+
+`playwright-version` (policy key `playwrightVersion`) picks the
+playwright-core that drives Chrome. It suits both ways of running CairnCI:
+pulling the action straight from the repo, or copying the repo into an
+air-gapped pipeline with fixed versions.
+
+| Value | What runs | Network |
+|---|---|---|
+| `stable` (default) | npm's latest playwright-core, installed into `$RUNNER_TEMP` for the run | Yes. If the registry can't be reached, the shipped copy is used and the log says so in a `::notice::` |
+| `bundled` | the copy in `vendor/playwright-core` (the version `package-lock.json` pins) | Never. Use this in air-gapped or locked-down pipelines |
+| a version or range, e.g. `1.66.1` or `~1.66.0` | the shipped copy when it is exactly that version, otherwise that version installed for the run | Only when it differs from the shipped copy. If the install fails, activation is skipped with a warning; it does not fall back to a different version |
+
+Installs use the runner's `npm` and its normal config, so
+`npm_config_registry` (or an `.npmrc`) pointing at an internal mirror works.
+Install scripts are not run, and only plain versions and semver ranges are
+accepted (no URLs, paths or git specs). playwright-core 1.66 needs Node 20 or
+later; the CairnCI workflows run Node 22.
+
+Like any other missing dependency, a playwright-core that can't be found or
+installed never fails the job: every component that needed activation is
+reported as a warning and re-flagged on the next run.
+
+The browser, login and page-waiting helpers live in `lib/browser.mjs` and
+`lib/playwright.mjs` and know nothing about OmniStudio, so another extension
+that drives a browser can reuse them.
 
 ## Development
 
 ```bash
 cd .github/actions/omnistudio-standard-runtime-cache-refresh
 npm test          # node --test tests/*.test.mjs — org and browser stubbed
-npm run build     # rebuild dist/ (required before committing source changes)
+npm run build     # rebuild dist/ and refresh vendor/playwright-core (required before committing)
 ```
 
 ### Live-org validation (read-only)

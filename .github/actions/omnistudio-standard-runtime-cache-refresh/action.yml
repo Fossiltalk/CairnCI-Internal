@@ -68,6 +68,16 @@ inputs:
     description: Chrome/Chromium binary. Empty probes CHROME_PATH and known runner paths.
     required: false
     default: ""
+  playwright-version:
+    description: >-
+      Which playwright-core drives the browser. stable (default) installs
+      npm's latest at run time and falls back to the copy shipped in
+      vendor/ when the registry can't be reached; bundled uses only the
+      shipped copy and never touches the network (air-gapped pipelines);
+      a version such as 1.66.1 uses the shipped copy if it is that version,
+      otherwise installs it.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -85,6 +95,8 @@ runs:
         RETRIES: ${{ inputs.activation-retries }}
         MODE: ${{ inputs.activation-mode }}
         BROWSER: ${{ inputs.browser-executable }}
+        PW_VERSION: ${{ inputs.playwright-version }}
+        CAIRNCI_PLAYWRIGHT_VENDOR_DIR: ${{ github.action_path }}/vendor/playwright-core
       run: |
         set -uo pipefail
         args=()
@@ -98,6 +110,7 @@ runs:
         [ -n "$RETRIES" ] && args+=(--activation-retries "$RETRIES")
         [ -n "$MODE" ] && args+=(--activation-mode "$MODE")
         [ -n "$BROWSER" ] && args+=(--browser-executable "$BROWSER")
+        [ -n "$PW_VERSION" ] && args+=(--playwright-version "$PW_VERSION")
         # Warn (exit 10) must not fail the composite step: per-component
         # ::warning annotations were already emitted, so map 10 -> 0.
         set +e
