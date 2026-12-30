@@ -251,12 +251,51 @@ The feature also queries the org's Tooling API before deploying and raises a **w
 ### 5c. Validate against a fresh scratch org (optional)
 
 By default validation runs against the org from the `SFDX_AUTH_URL` secret. Set
-`org-mode: scratch` on the **validate** caller to instead spin up an **ephemeral
-scratch org**, validate against it, and delete it afterward. This needs a
-`DEVHUB_SFDX_AUTH_URL` secret (a Dev Hub auth URL) and a scratch definition file
-(`scratch-def-file`, default `config/project-scratch-def.json`). Handy for
-validating against a clean org or for integration-testing the pipeline itself.
-A fresh scratch org is empty, so pair it with `delta: false`.
+`org-mode: scratch` on the **validate** caller to validate against a fresh
+**scratch org** instead: the job logs in to your Dev Hub, creates a scratch org
+from your definition file (1-day lifetime), validates, then deletes the org and
+logs out of the Dev Hub, even when the validation fails. Useful when you have no
+sandbox to validate against (for example a Developer Edition Dev Hub).
+
+**Scratch orgs are validate-only.** `sf-deploy.yml` always deploys to the org of
+`SFDX_AUTH_URL`; there is no scratch deploy target.
+
+You need:
+
+- A **`DEVHUB_SFDX_AUTH_URL`** secret: the auth URL of an org with Dev Hub
+  enabled (get it as in §2, with the Dev Hub's alias). `SFDX_AUTH_URL` is not
+  used in scratch mode. Map it explicitly, as for `SFDX_AUTH_URL` (§4A), since
+  `secrets: inherit` does not cross owners.
+- A scratch definition file in the repo: `scratch-def-file`, default
+  `config/project-scratch-def.json`.
+
+```yaml
+jobs:
+  validate:
+    uses: Fossiltalk/CairnCI-Public/.github/workflows/sf-validate.yml@v1
+    with:
+      org-mode: scratch
+      # scratch-def-file: config/project-scratch-def.json
+    secrets:
+      DEVHUB_SFDX_AUTH_URL: ${{ secrets.DEVHUB_SFDX_AUTH_URL }}
+```
+
+What changes in scratch mode:
+
+- **Always full-branch.** A new scratch org is empty, so the whole `source-dir`
+  is validated: `delta`, `allowDestructiveChanges` and `ruleDeploy` are forced
+  off (with a warning if you asked for them). There is nothing to delete and no
+  active rule to work around in an empty org. The OmniStudio-first split is a
+  deploy feature and does not apply to validation.
+- **No quick deploy.** A scratch validation is never uploaded as an
+  `sf-validation-*` artifact, and `sf-deploy.yml` refuses any validation marked
+  `orgMode: scratch`, so merging always runs a full deploy against the real org.
+- **Dev Hub limits apply.** Every run creates one scratch org. A Developer
+  Edition Dev Hub allows only **3 active and 6 new scratch orgs per day**, so
+  busy repositories (several PRs a day, re-runs) can hit the daily limit;
+  production or partner Dev Hubs allow far more. Orgs that fail to delete
+  expire after one day.
+- Extensions in the validate phases run against the scratch org.
 
 ### 5d. Delta vs. full-branch deploys (optional)
 
@@ -388,7 +427,7 @@ e.g. the field gate's `.cairnci/field-policy.json` (see
 | `wait`           | `60`             | Minutes to wait for the org job. |
 | `environment`    | `""`             | GitHub Environment whose `SFDX_AUTH_URL` the job uses (and, for deploy, its protection rules). |
 | `rollback-strategy` | `none` (deploy only) | `none` / `revert-pr` / `revert-push`. See §5a. |
-| `org-mode`       | `auth-url` (validate only) | `auth-url` or `scratch` (create/delete an ephemeral scratch org from a Dev Hub). See §5c. |
+| `org-mode`       | `auth-url` (validate only) | `auth-url` = the `SFDX_AUTH_URL` org; `scratch` = a 1-day scratch org from the `DEVHUB_SFDX_AUTH_URL` Dev Hub, deleted after the run. Full-branch only, never quick-deployed. See §5c. |
 | `scratch-def-file` | `config/project-scratch-def.json` (validate only) | Scratch definition file used when `org-mode: scratch`. |
 | `min-coverage`   | `75` (validate only) | Minimum org-wide Apex coverage % required to pass. |
 | `rule-deploy`    | `false`          | `true` = 3-step path for MatchingRule/DuplicateRule (deactivate → update → activate). Delta mode only. See §5b. |

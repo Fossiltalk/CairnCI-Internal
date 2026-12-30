@@ -18,6 +18,14 @@ workflows by major tag (e.g. `@v1`); see
 
 ### Added
 
+- **`org-mode: scratch` on `sf-validate.yml`** (inputs `org-mode`,
+  `scratch-def-file`; optional secret `DEVHUB_SFDX_AUTH_URL`). Validates
+  against a 1-day scratch org created from your Dev Hub, deleted when the job
+  ends. Always full-branch (no delta, destructive changes or rule split), never
+  reused for a quick deploy (`sf-deploy.yml` refuses `orgMode: scratch`), and
+  validate-only. The feature has been documented since v1.0.0, but its code
+  was removed in June 2026 without the docs being updated, so every published
+  release rejected `org-mode` as an unexpected input.
 - `cache-toolchain` input (boolean, default `true`) on both workflows, to turn
   the toolchain cache off on persistent self-hosted runners.
 
