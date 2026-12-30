@@ -1,6 +1,6 @@
 // Unit tests for the activation driver's environment/dependency handling:
 // browser present, browser absent, and browser broken. All fakes — no
-// Chrome, no puppeteer-core, no org. The invariant under test: a missing or
+// Chrome, no playwright-core, no org. The invariant under test: a missing or
 // failing browser dependency NEVER throws out of activateAll and never
 // produces anything stronger than warn outcomes (design §9 — some runners
 // legitimately have no Chrome).
@@ -20,7 +20,7 @@ const ENTRIES = [
 ];
 const quiet = { log: () => {} };
 
-/** Minimal fake of the puppeteer surface activateAll touches. */
+/** Minimal fake of the playwright-core surface activateAll touches. */
 function fakeBrowser({ verdict = "ok", gotoError = null } = {}) {
   const calls = { goto: [], closed: 0 };
   const page = {
@@ -63,7 +63,7 @@ describe("activateAll dependency scenarios", () => {
     }
   });
 
-  test("browser dependency broken (launch throws, e.g. puppeteer-core missing): all entries warn with the cause", async () => {
+  test("browser dependency broken (launch throws, e.g. playwright-core missing): all entries warn with the cause", async () => {
     const outcomes = await activateAll({
       entries: ENTRIES,
       settings: SETTINGS,
@@ -72,13 +72,13 @@ describe("activateAll dependency scenarios", () => {
       logger: quiet,
       findExecutable: () => "/fake/chrome",
       launch: async () => {
-        throw new Error("Cannot find module 'puppeteer-core'");
+        throw new Error("Cannot find module 'playwright-core'");
       },
     });
     assert.equal(outcomes.length, ENTRIES.length);
     for (const o of outcomes) {
       assert.equal(o.ok, false);
-      assert.match(o.detail, /Cannot find module 'puppeteer-core'/);
+      assert.match(o.detail, /Cannot find module 'playwright-core'/);
     }
   });
 

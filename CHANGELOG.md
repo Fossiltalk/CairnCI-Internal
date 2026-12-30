@@ -5,6 +5,27 @@ All notable changes to CairnCI are documented here. This project adheres to
 workflows by major tag (e.g. `@v1`); see
 [docs/consumer-setup.md](docs/consumer-setup.md).
 
+## [Unreleased]
+
+### Changed
+
+- **omnistudio-standard-runtime-cache-refresh now drives Chrome with
+  playwright-core instead of puppeteer-core.** New input `playwright-version`
+  (policy key `playwrightVersion`): `stable` (default) installs npm's latest
+  for the run and falls back to the copy shipped in the action's `vendor/`
+  when the registry can't be reached; `bundled` uses only the shipped copy and
+  never touches the network, for air-gapped pipelines; a version such as
+  `1.66.1` uses that version. The browser, Salesforce login and page-wait code
+  moved to shared helpers (`lib/browser.mjs`, `lib/playwright.mjs`) that
+  another extension can reuse. Activation itself is unchanged.
+
+### Security
+
+- **Patched the cache-refresh action's vulnerable dependencies.** Moving off
+  puppeteer-core removes the `ws`, `basic-ftp`, `ip-address`, `get-uri`,
+  `extract-zip`, `zod`, `chromium-bidi` and `@puppeteer/browsers` advisories;
+  `npm audit` reports none.
+
 ## [v1.4.0] - 2026-12-08
 
 ### Security
