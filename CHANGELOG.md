@@ -5,6 +5,21 @@ All notable changes to CairnCI are documented here. This project adheres to
 workflows by major tag (e.g. `@v1`); see
 [docs/consumer-setup.md](docs/consumer-setup.md).
 
+## [Unreleased]
+
+### Added
+
+- **`scratch-permission-sets` input on `sf-validate.yml`**: permission sets to
+  assign in the scratch org before the Apex tests run (`org-mode: scratch`
+  only). When set, `source-dir` is deployed to the scratch org first, without
+  tests, so the sets exist. Empty by default, which keeps the check-only
+  behavior of v1.5.0. It never touches the `SFDX_AUTH_URL` org.
+
+### Changed
+
+- **Docs:** `docs/consumer-setup.md` §5c lists the scratch org limits per Dev Hub
+  edition and says which checks scratch mode leaves to the deploy.
+
 ## [v1.5.0] - 2026-12-30
 
 ### Security

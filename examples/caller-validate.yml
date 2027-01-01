@@ -34,6 +34,8 @@ jobs:
       # SFDX_AUTH_URL org (validate-only; map DEVHUB_SFDX_AUTH_URL below):
       # org-mode: scratch
       # scratch-def-file: config/project-scratch-def.json
+      # Permission sets your Apex tests need, assigned before they run:
+      # scratch-permission-sets: My_App_User My_App_Admin
     # Required: hands the reusable workflow your SFDX_AUTH_URL secret. Map it
     # explicitly: `secrets: inherit` only reaches reusable workflows owned by the
     # same organization/enterprise, and passes nothing across owners.
