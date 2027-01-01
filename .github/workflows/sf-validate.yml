@@ -111,6 +111,11 @@ on:
         required: false
         type: string
         default: "config/project-scratch-def.json"
+      scratch-permission-sets:
+        description: "Space/comma separated permission set API names to assign to the scratch org's admin user before the Apex tests run, for tests that depend on custom field, object or class access. When set, source-dir is first deployed to the scratch org (without tests) so the permission sets exist; the validation then runs as usual. Used only when org-mode is 'scratch'. Default: none (check-only validation, nothing is deployed)."
+        required: false
+        type: string
+        default: ""
       extensions-config-file:
         description: "Path to the optional, source-tracked extensions config JSON in the consumer repo. Extensions listed there run at the pre-validate / post-validate-success / post-validate-failure phases in config order. See docs/extensions.md. Default: .cairnci/extensions.json."
         required: false
@@ -144,6 +149,7 @@ jobs:
         env:
           ORG_MODE: ${{ inputs.org-mode }}
           SCRATCH_DEF_FILE: ${{ inputs.scratch-def-file }}
+          SCRATCH_PERMISSION_SETS: ${{ inputs.scratch-permission-sets }}
           SFDX_AUTH_URL: ${{ secrets.SFDX_AUTH_URL }}
           DEVHUB_SFDX_AUTH_URL: ${{ secrets.DEVHUB_SFDX_AUTH_URL }}
         run: |
@@ -166,6 +172,14 @@ jobs:
                 echo "::error::Scratch definition file '$SCRATCH_DEF_FILE' not found (set the scratch-def-file input)." >&2
                 exit 1
               fi
+              # Catch a bad name here, before it costs one of the Dev Hub's daily orgs.
+              read -r -d '' -a permsets <<< "${SCRATCH_PERMISSION_SETS//,/ }" || true
+              for p in "${permsets[@]}"; do
+                if ! [[ "$p" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]]; then
+                  echo "::error::scratch-permission-sets takes permission set API names separated by spaces or commas (got '$p')." >&2
+                  exit 1
+                fi
+              done
               exit 0
               ;;
             *)
@@ -173,6 +187,9 @@ jobs:
               exit 1
               ;;
           esac
+          if [ -n "${SCRATCH_PERMISSION_SETS//[[:space:],]/}" ]; then
+            echo "::warning::scratch-permission-sets is ignored: it only applies with org-mode 'scratch'. Nothing is assigned in the SFDX_AUTH_URL org."
+          fi
           if [ -z "${SFDX_AUTH_URL:-}" ]; then
             echo "::error::SFDX_AUTH_URL secret is empty or not set. If your repo is owned by a different account or organization than CairnCI-Public, \`secrets: inherit\` passes nothing: map SFDX_AUTH_URL explicitly under the caller job's \`secrets:\` key instead (see docs/consumer-setup.md)." >&2
             exit 1
@@ -663,6 +680,33 @@ jobs:
           sf project deploy validate \
             --source-dir "changed-sources/deactivate-src/${SRC_DIR}" \
             --wait "$WAIT"
+
+      # A check-only validation saves nothing, so a permission set from this
+      # source can't be assigned until it is deployed. Scratch orgs are
+      # disposable, so deploy for real (no tests), assign, and let the normal
+      # validation below run the tests and the coverage gate. Gated on
+      # org-mode: this step must never reach an SFDX_AUTH_URL org.
+      - name: Deploy to scratch org and assign permission sets
+        if: inputs.org-mode == 'scratch' && inputs.scratch-permission-sets != '' && steps.delta.outputs.has-changes == 'true'
+        shell: bash
+        env:
+          DEPLOY_DIR: ${{ steps.delta.outputs.deploy-dir }}
+          SCRATCH_PERMISSION_SETS: ${{ inputs.scratch-permission-sets }}
+          WAIT: ${{ env.EFFECTIVE_WAIT }}
+        run: |
+          set -euo pipefail
+          read -r -d '' -a permsets <<< "${SCRATCH_PERMISSION_SETS//,/ }" || true
+          if [ "${#permsets[@]}" -eq 0 ]; then
+            echo "No permission sets to assign."
+            exit 0
+          fi
+          args=()
+          for p in "${permsets[@]}"; do args+=(--name "$p"); done
+          echo "Deploying '$DEPLOY_DIR' to the scratch org..."
+          sf project deploy start --source-dir "$DEPLOY_DIR" --target-org target-org \
+            --test-level NoTestRun --wait "$WAIT"
+          echo "Assigning permission sets: ${permsets[*]}"
+          sf org assign permset "${args[@]}" --target-org target-org
 
       - name: Validate (check-only)
         id: validate

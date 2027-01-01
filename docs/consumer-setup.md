@@ -281,7 +281,8 @@ By default validation runs against the org from the `SFDX_AUTH_URL` secret. Set
 **scratch org** instead: the job logs in to your Dev Hub, creates a scratch org
 from your definition file (1-day lifetime), validates, then deletes the org and
 logs out of the Dev Hub, even when the validation fails. Useful when you have no
-sandbox to validate against (for example a Developer Edition Dev Hub).
+sandbox to validate against (for example a Developer Edition Dev Hub), or when
+the org you deploy to should only ever be touched by merged code.
 
 **Scratch orgs are validate-only.** `sf-deploy.yml` always deploys to the org of
 `SFDX_AUTH_URL`; there is no scratch deploy target.
@@ -302,25 +303,50 @@ jobs:
     with:
       org-mode: scratch
       # scratch-def-file: config/project-scratch-def.json
+      # scratch-permission-sets: My_App_User My_App_Admin
     secrets:
       DEVHUB_SFDX_AUTH_URL: ${{ secrets.DEVHUB_SFDX_AUTH_URL }}
 ```
+
+**Permission sets.** In a new org, nobody is assigned your permission sets, so
+Apex tests that rely on custom field, object or class access (`WITH USER_MODE`,
+`Security.stripInaccessible`, custom permissions) can fail there even though
+they pass in your usual org. List the sets in `scratch-permission-sets` (API
+names, separated by spaces or commas). The job then deploys `source-dir` to the
+scratch org without tests, assigns the sets to the org's admin user, and runs
+the normal validation with its tests and coverage gate. The extra deploy makes
+the run longer, so leave the input empty if your tests don't need it. Nothing is
+ever deployed or assigned in the `SFDX_AUTH_URL` org by this input.
+
+Because the source is deployed twice, avoid combining this input with **active**
+matching rules in `source-dir`: Salesforce rejects updates to active rules (§5b).
 
 What changes in scratch mode:
 
 - **Always full-branch.** A new scratch org is empty, so the whole `source-dir`
   is validated: `delta`, `allowDestructiveChanges` and `ruleDeploy` are forced
   off (with a warning if you asked for them). There is nothing to delete and no
-  active rule to work around in an empty org. The OmniStudio-first split is a
+  active rule to work around in an empty org. Deletions in a PR are therefore
+  not checked until the deploy. The OmniStudio-first split is a
   deploy feature and does not apply to validation.
 - **No quick deploy.** A scratch validation is never uploaded as an
   `sf-validation-*` artifact, and `sf-deploy.yml` refuses any validation marked
   `orgMode: scratch`, so merging always runs a full deploy against the real org.
-- **Dev Hub limits apply.** Every run creates one scratch org. A Developer
-  Edition Dev Hub allows only **3 active and 6 new scratch orgs per day**, so
-  busy repositories (several PRs a day, re-runs) can hit the daily limit;
-  production or partner Dev Hubs allow far more. Orgs that fail to delete
-  expire after one day.
+- **Dev Hub limits apply.** Every run, including every push to an open PR,
+  creates one scratch org. Salesforce's
+  [documented allocations](https://developer.salesforce.com/docs/platform/sfdx-dev/guide/sfdx-dev-scratch-orgs-editions-and-allocations.html)
+  (checked January 2027) depend on the Dev Hub's edition, and the daily count is
+  a rolling 24-hour window shared by every repository using that Dev Hub:
+
+  | Dev Hub edition | Active | Created per 24 hours |
+  |---|---|---|
+  | Developer Edition or trial | 3 | 6 |
+  | Enterprise | 40 | 80 |
+  | Unlimited, Performance | 100 | 200 |
+
+  Deleting an org frees an active slot but not a daily one. On a Developer
+  Edition Dev Hub, add a `concurrency` group to the caller so runs for the same
+  PR don't overlap. Orgs that fail to delete expire after one day.
 - Extensions in the validate phases run against the scratch org.
 
 ### 5d. Delta vs. full-branch deploys (optional)
@@ -498,6 +524,7 @@ e.g. the field gate's `.cairnci/field-policy.json` (see
 | `rollback-strategy` | `none` (deploy only) | `none` / `revert-pr` / `revert-push`. See §5a. |
 | `org-mode`       | `auth-url` (validate only) | `auth-url` = the `SFDX_AUTH_URL` org; `scratch` = a 1-day scratch org from the `DEVHUB_SFDX_AUTH_URL` Dev Hub, deleted after the run. Full-branch only, never quick-deployed. See §5c. |
 | `scratch-def-file` | `config/project-scratch-def.json` (validate only) | Scratch definition file used when `org-mode: scratch`. |
+| `scratch-permission-sets` | `""` (validate only) | Space/comma separated permission set API names to assign before the tests when `org-mode: scratch`. Deploys `source-dir` to the scratch org first. See §5c. |
 | `min-coverage`   | `75` (validate only) | Minimum org-wide Apex coverage % required to pass. |
 | `no-tests-run`   | `warn` (validate only) | `warn` / `fail`: what to do when the validation should have run Apex tests but ran none. See "Coverage and test levels" below. |
 | `rule-deploy`    | `false`          | `true` = 3-step path for MatchingRule/DuplicateRule (deactivate → update → activate). Delta mode only. See §5b. |

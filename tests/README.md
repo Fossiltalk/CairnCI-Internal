@@ -35,6 +35,12 @@ committed to the org.
 It also runs on `workflow_dispatch` for manual triggering, and is gated to the
 canonical repo (forks have no secret).
 
+**Scratch org mode** has its own manual workflow,
+[`integration-scratch.yml`](../.github/workflows/integration-scratch.yml). It
+runs only on `workflow_dispatch`, because each run uses one of the Dev Hub's
+daily scratch orgs. It needs a `DEVHUB_SFDX_AUTH_URL` secret in the `main`
+environment.
+
 ## Setup
 
 The workflow uses the `main` GitHub environment for the `SFDX_AUTH_URL` secret.

@@ -1,0 +1,32 @@
+# End-to-end test of sf-validate.yml's `org-mode: scratch` against a real Dev Hub.
+#
+# Manual only: every run creates a scratch org, and a Developer Edition Dev Hub
+# allows just 6 a day. Run it before releasing a change to scratch mode.
+# Needs a DEVHUB_SFDX_AUTH_URL secret in the `main` environment.
+name: Integration (scratch org)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-scratch
+  cancel-in-progress: false
+
+jobs:
+  scratch:
+    name: scratch org with permission sets
+    if: github.repository == 'Fossiltalk/CairnCI-Internal'
+    uses: ./.github/workflows/sf-validate.yml
+    with:
+      environment: main
+      source-dir: tests/fixtures/force-app
+      org-mode: scratch
+      scratch-def-file: tests/fixtures/config/project-scratch-def.json
+      scratch-permission-sets: CairnCI_Smoke
+      test-level: RunLocalTests
+      min-coverage: "75"
+      no-tests-run: fail
+    secrets: inherit

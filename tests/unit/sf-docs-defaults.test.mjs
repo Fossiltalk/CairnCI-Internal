@@ -22,7 +22,7 @@ function inputDefault(yaml, name) {
 function docsDefault(name) {
   const m = docs.match(new RegExp("\\| `" + name + "` *\\| `([^`]*)`"));
   assert.ok(m, `no docs row for ${name}`);
-  return m[1];
+  return m[1].replace(/^""$/, "");
 }
 
 for (const name of ["node-version", "sf-cli-version", "sgd-version"]) {
@@ -62,7 +62,7 @@ test("both resolvers share one allKeys list, the union of their defaults", () =>
 });
 
 test("docs defaults for the validate-only scratch inputs match sf-validate.yml", () => {
-  for (const name of ["org-mode", "scratch-def-file"]) {
+  for (const name of ["org-mode", "scratch-def-file", "scratch-permission-sets"]) {
     assert.equal(docsDefault(name), inputDefault(readWorkflow("sf-validate.yml"), name), name);
     assert.doesNotMatch(readWorkflow("sf-deploy.yml"), new RegExp(`\\n      ${name}:\\n`), `${name} must stay validate-only`);
   }

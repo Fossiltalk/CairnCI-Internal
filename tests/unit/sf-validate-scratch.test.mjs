@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { stepIf, stepLines, stepNodeScript, stepRun } from "../lib/workflow-scripts.mjs";
+import { readWorkflow, stepIf, stepLines, stepNodeScript, stepRun } from "../lib/workflow-scripts.mjs";
 
 const V = "sf-validate.yml";
 const FORCE = "force://PlatformCLI::secret@example.my.salesforce.com";
@@ -84,6 +84,65 @@ test("pre-flight rejects an unknown org-mode, and auth-url mode still needs SFDX
   r = bash(preflight, { env: { ORG_MODE: "auth-url", SFDX_AUTH_URL: "", DEVHUB_SFDX_AUTH_URL: FORCE } });
   assert.notEqual(r.status, 0);
   assert.match(r.all, /SFDX_AUTH_URL secret is empty/);
+});
+
+test("pre-flight checks scratch-permission-sets names, and ignores them outside scratch mode", () => {
+  for (const v of ["", " ", "Player", "Player, Admin", "ns__Player\nAdmin"]) {
+    const r = bash(preflight, { cwd: scratchWs(), env: scratchEnv({ SCRATCH_PERMISSION_SETS: v }) });
+    assert.equal(r.status, 0, `${JSON.stringify(v)}: ${r.all}`);
+  }
+  for (const v of ["--on-behalf-of", "Player;Admin", "Player $(id)"]) {
+    const r = bash(preflight, { cwd: scratchWs(), env: scratchEnv({ SCRATCH_PERMISSION_SETS: v }) });
+    assert.notEqual(r.status, 0, v);
+    assert.match(r.all, /takes permission set API names/);
+  }
+  const r = bash(preflight, { env: { ORG_MODE: "auth-url", SFDX_AUTH_URL: FORCE, SCRATCH_PERMISSION_SETS: "Player" } });
+  assert.equal(r.status, 0, r.all);
+  assert.match(r.all, /::warning::scratch-permission-sets is ignored/);
+});
+
+// --- permission sets ---
+const ASSIGN = "Deploy to scratch org and assign permission sets";
+
+function assign(permsets, failOn = "") {
+  const ws = tmp();
+  const log = path.join(ws, "sf.log");
+  fs.writeFileSync(log, "");
+  fs.writeFileSync(path.join(ws, "sf"), `#!/usr/bin/env bash
+echo "$*" >> "${log}"
+case "$*" in "${failOn || "never"}"*) exit 1 ;; esac
+`, { mode: 0o755 });
+  const r = bash(stepRun(ASSIGN, V), {
+    cwd: ws, binDir: ws, env: { DEPLOY_DIR: "force-app", WAIT: "60", SCRATCH_PERMISSION_SETS: permsets },
+  });
+  return { ...r, calls: fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean) };
+}
+
+test("permission sets are assigned after a real deploy, before the validation", () => {
+  const r = assign("Player, Admin");
+  assert.equal(r.status, 0, r.all);
+  assert.deepEqual(r.calls, [
+    "project deploy start --source-dir force-app --target-org target-org --test-level NoTestRun --wait 60",
+    "org assign permset --name Player --name Admin --target-org target-org",
+  ]);
+  const yaml = readWorkflow(V);
+  const at = (n) => yaml.indexOf(`- name: ${n}\n`);
+  assert.ok(at("Extensions — pre-validate") < at(ASSIGN) && at(ASSIGN) < at("Validate (check-only)"));
+});
+
+test("a failed deploy or assignment fails the job; a blank list does nothing", () => {
+  const d = assign("Player", "project deploy start");
+  assert.notEqual(d.status, 0);
+  assert.equal(d.calls.length, 1, "nothing is assigned after a failed deploy");
+  assert.notEqual(assign("Player", "org assign permset").status, 0);
+  const blank = assign(" , ");
+  assert.equal(blank.status, 0, blank.all);
+  assert.deepEqual(blank.calls, []);
+});
+
+test("the real deploy can only ever reach a scratch org", () => {
+  assert.match(stepIf(ASSIGN, V), /^if: inputs\.org-mode == 'scratch' && /);
+  assert.equal(readWorkflow(V).match(/sf project deploy start/g).length, 1);
 });
 
 // --- config resolution -------------------------------------------------------------
